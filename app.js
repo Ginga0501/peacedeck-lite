@@ -15,7 +15,7 @@ function toast(msg) {
 }
 function fail(e) { console.error(e); toast(friendly(e)); }
 function friendly(e) {
-  if (e && e.reason === 'NO_ACTIVE_DEVICE') return '再生先がないよ。下の DEVICE から選ぶか、Spotifyアプリで一度再生してね';
+  if (e && e.reason === 'NO_ACTIVE_DEVICE') return '再生先がないよ。「再生先 ›」から選んでね';
   if (e && e.reason === 'PREMIUM_REQUIRED') return '再生の操作にはSpotify Premiumが必要みたい';
   if (e && e.status === 403) return 'Spotifyに断られちゃった（' + e.message + '）';
   return (e && e.message) || String(e);
@@ -67,14 +67,14 @@ const player = {
     const s = this.state, item = s && s.item;
     $('npDot').classList.toggle('on', !!(s && s.is_playing));
     $('npState').textContent = s ? (s.is_playing ? 'NOW PLAYING' : 'PAUSED') : 'NOT PLAYING';
-    $('npDevice').textContent = s && s.device ? ' · ' + s.device.name : '';
+    $('npDevice').textContent = (s && s.device ? s.device.name : '再生先') + ' ›';
     if (item) {
       $('npTitle').textContent = item.name;
       const artists = item.artists ? item.artists.map(a => a.name).join(', ') : (item.show && item.show.name) || '';
       const album = item.album ? item.album.name : '';
       $('npSub').textContent = [artists, album].filter(Boolean).join(' · ');
       const imgs = (item.album && item.album.images) || item.images || [];
-      const url = imgs.length ? (imgs.find(i => i.width && i.width <= 320) || imgs[0]).url : '';
+      const url = imgs.length ? imgs[0].url : '';   // largest: the cover fills half the screen
       if (url !== this.artUrl) {
         this.artUrl = url;
         $('art').innerHTML = url ? `<img alt="" src="${url}">` : '<div class="art-empty">♪</div>';
@@ -88,14 +88,11 @@ const player = {
     }
     const playing = !!(s && s.is_playing);
     $('playBtn').classList.toggle('lit', playing);
-    $('playBtn').querySelector('small').textContent = playing ? 'PAUSE' : 'PLAY';
-    $('ctrState').textContent = playing ? '▶ PLAY' : '‖ PAUSE';
-    $('ctrState').classList.toggle('lit', playing);
+    $('playIcon').textContent = playing ? '❚❚' : '▶';
     $('shufBtn').classList.toggle('on', !!(s && s.shuffle_state));
     const rep = s ? s.repeat_state : 'off';
     $('repBtn').classList.toggle('on', rep !== 'off');
-    $('repBtn').querySelector('small').textContent = rep === 'track' ? 'ONE' : 'REP';
-    $('ctrMode').textContent = rep === 'context' ? 'ALL' : rep === 'track' ? 'ONE' : 'OFF';
+    $('repBtn').textContent = rep === 'track' ? 'ONE' : 'REP';
     tiles.markPlaying(s && s.context && s.context.uri);
     this.renderProgress();
   },
@@ -105,8 +102,6 @@ const player = {
     $('seekFill').style.width = dur ? (pos / dur * 100) + '%' : '0';
     $('seek').setAttribute('aria-valuenow', dur ? Math.round(pos / dur * 100) : 0);
     $('tPos').textContent = fmt(pos); $('tDur').textContent = fmt(dur);
-    const sec = Math.floor(pos / 1000);
-    $('ctrDigits').textContent = String(Math.min(99, Math.floor(sec / 60))).padStart(2, '0') + String(sec % 60).padStart(2, '0');
   },
 
   async cmd(fn, optimistic) {
@@ -148,6 +143,7 @@ $('seek').addEventListener('keydown', e => {
   }
 });
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { sheets.close(); return; }
   if (e.target.closest('input, select, textarea, dialog[open]')) return;
   if (e.code === 'Space' && !e.target.closest('button')) { e.preventDefault(); $('playBtn').click(); }
   else if (e.key === 'MediaTrackNext') $('nextBtn').click();
@@ -175,7 +171,10 @@ const devices = {
     const sl = $('spVol');
     if (vol != null && document.activeElement !== sl && Date.now() > this.volBusy) { sl.value = vol; setP(sl); }
     sl.disabled = vol == null;
+    if (vol != null && Date.now() > this.volBusy) this.vol = vol;
+    homeVol.render();
   },
+  vol: null,
   volBusy: 0,
   render() {
     const ul = $('devices');
@@ -187,7 +186,7 @@ const devices = {
       const mine = d.id === local.id;
       b.innerHTML = `<b></b><span>${mine ? 'このChromebook' : d.type}</span>`; b.querySelector('b').textContent = d.name;
       b.onclick = () => player.cmd(() => SpotifyApi.api('/me/player', { method: 'PUT', body: { device_ids: [d.id], play: !!(player.state && player.state.is_playing) } }))
-        .then(() => setTimeout(() => this.load(), 800));
+        .then(() => { sheets.close(); setTimeout(() => this.load(), 800); });
       if (mine) b.addEventListener('click', () => local.activate());
       li.appendChild(b); ul.appendChild(li);
     }
@@ -195,7 +194,7 @@ const devices = {
 };
 let spVolTimer;
 $('spVol').addEventListener('input', e => {
-  setP(e.target); devices.volBusy = Date.now() + 2000;
+  setP(e.target); devices.volBusy = Date.now() + 2000; devices.vol = +e.target.value; homeVol.render();
   clearTimeout(spVolTimer);
   spVolTimer = setTimeout(() => SpotifyApi.api('/me/player/volume', { method: 'PUT', query: { volume_percent: e.target.value } }).catch(fail), 150);
 });
@@ -274,6 +273,7 @@ const tiles = {
         }
       }
       this.cache[tab] = items; this.loadedAt[tab] = Date.now();
+      if (tab === 'playlists') pins.seed(items);
       if (tab === this.tab) this.render();
     } catch (e) { if (tab === this.tab) box.innerHTML = `<p class="empty"></p>`, box.firstChild.textContent = '読み込めなかった：' + friendly(e); }
   },
@@ -289,7 +289,9 @@ const tiles = {
       b.innerHTML = `<div class="cover">${img ? `<img loading="lazy" decoding="async" alt="" src="${img}">` : ''}</div><div class="name"></div><div class="meta"></div>`;
       b.querySelector('.name').textContent = it.name; b.querySelector('.meta').textContent = it.meta || '';
       b.title = it.name;
-      b.onclick = () => this.play(it);
+      b.onclick = () => { if (b.longPressed) { b.longPressed = false; return; } this.play(it); };
+      onHold(b, () => pins.toggle(it, img));
+      b.classList.toggle('pinned', pins.has(it.uri));
       frag.appendChild(b);
     }
     box.replaceChildren(frag);
@@ -305,7 +307,7 @@ const tiles = {
 
   markPlaying(uri) {
     this.playingUri = uri;
-    document.querySelectorAll('.tile').forEach(t => t.classList.toggle('playing', !!uri && t.dataset.uri === uri));
+    document.querySelectorAll('.tile, .pin').forEach(t => t.classList.toggle('playing', !!uri && t.dataset.uri === uri));
   },
 };
 document.querySelectorAll('.tab').forEach(b => {
@@ -329,7 +331,7 @@ const amp = {
   render() {
     const on = Gaia.connected, v = Gaia.value(this.id()), lim = Gaia.limit();
     $('btChip').classList.toggle('on', on);
-    $('btChipText').textContent = on ? (Gaia.name || 'BTR15') + ' · BLE接続中' : 'BTR15 · ' + Gaia.status;
+    $('btChipText').textContent = on ? (Gaia.name || 'BTR15') : 'BTR15 · ' + Gaia.status;
     $('ampSrc').textContent = 'BTR15 · ' + (on ? (this.target === 'usb' ? 'USB' : 'BLE') : '—');
     $('volNum').textContent = on && v >= 0 ? v : '--';
     $('volMax').textContent = lim < 60 ? `/60（上限${lim}）` : '/60';
@@ -349,6 +351,7 @@ const amp = {
     else if (Gaia.autoHint && !on) { note.textContent = Gaia.autoHint; note.classList.add('warn'); }
     else { note.textContent = defaultAmpNote; note.classList.remove('warn'); }
     $('volScanAll').hidden = on;
+    homeVol.render();
     if (!Gaia.supported()) { note.textContent = 'このブラウザはWeb Bluetoothに対応してないよ。ChromebookのChromeで開いてね'; note.classList.add('warn'); $('volConnect').disabled = true; }
   },
   step(d) { const v = Gaia.value(this.id()); if (v >= 0) Gaia.set(this.id(), v + d); },
@@ -363,7 +366,7 @@ async function btConnect(all) {
 }
 $('volConnect').onclick = () => { if (Gaia.connected) Gaia.disconnect(); else btConnect(false); };
 $('volScanAll').onclick = () => btConnect(true);
-$('btChip').onclick = () => $('volConnect').click();
+$('btChip').onclick = () => { if (Gaia.connected) sheets.open('ampSheet'); else $('volConnect').click(); };
 $('volDown').onclick = () => amp.step(-1);
 $('volUp').onclick = () => amp.step(1);
 $('volSlider').addEventListener('input', e => { setP(e.target); Gaia.set(amp.id(), +e.target.value); });
@@ -381,6 +384,81 @@ for (const [btnId, key, prefKey] of [['presetIem', 'iem', 'volIem'], ['presetHp'
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => b.addEventListener(t, () => clearTimeout(lp)));
 }
 document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { amp.target = b.dataset.target; pref.set('volTarget', amp.target); amp.render(); });
+
+// =====================================================================
+// HOME: volume pair, pinned playlists, sheets
+// =====================================================================
+// Right-click, or long-press on touch, runs fn (and the following click is ignored).
+function onHold(el, fn) {
+  el.addEventListener('contextmenu', e => { e.preventDefault(); fn(); });
+  let t;
+  el.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') t = setTimeout(() => { el.longPressed = true; fn(); }, 600); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(k => el.addEventListener(k, () => clearTimeout(t)));
+}
+
+// The − [n] + on the home screen move the BTR15 when it is connected, otherwise Spotify's own volume.
+const homeVol = {
+  render() {
+    const bt = Gaia.connected, v = bt ? Gaia.value(amp.id()) : devices.vol;
+    $('hvVal').textContent = v != null && v >= 0 ? v : '--';
+    $('hvLabel').textContent = bt ? 'BTR15' : 'SPOTIFY';
+    $('hvDown').disabled = $('hvUp').disabled = !(bt ? v >= 0 : v != null);
+  },
+  step(d) {
+    if (Gaia.connected) { amp.step(d); return; }
+    if (devices.vol == null) return;
+    const v = Math.max(0, Math.min(100, devices.vol + d * 5));
+    devices.vol = v; devices.volBusy = Date.now() + 2000; this.render();
+    const sl = $('spVol'); sl.value = v; setP(sl);
+    clearTimeout(spVolTimer);
+    spVolTimer = setTimeout(() => SpotifyApi.api('/me/player/volume', { method: 'PUT', query: { volume_percent: v } }).catch(fail), 150);
+  },
+};
+$('hvDown').onclick = () => homeVol.step(-1);
+$('hvUp').onclick = () => homeVol.step(1);
+$('hvNum').onclick = () => sheets.open('ampSheet');
+
+const pins = {
+  list: (() => { try { return JSON.parse(pref.get('pins', '[]')) || []; } catch { return []; } })(),
+  save() { pref.set('pins', JSON.stringify(this.list)); this.render(); tiles.render(); },
+  has(uri) { return this.list.some(p => p.uri === uri); },
+  // First run: pin the first four playlists so the home screen isn't empty.
+  seed(items) {
+    if (pref.get('pinsSeeded', '') || this.list.length) return;
+    this.list = items.slice(0, 4).map(it => ({ uri: it.uri, name: it.name, img: pickImg(it.images), track: !!it.track }));
+    pref.set('pinsSeeded', '1'); this.save();
+  },
+  toggle(it, img) {
+    if (this.has(it.uri)) { this.list = this.list.filter(p => p.uri !== it.uri); toast('「' + it.name + '」のピンを外したよ'); }
+    else {
+      if (this.list.length >= 4) this.list.shift();
+      this.list.push({ uri: it.uri, name: it.name, img, track: !!it.track }); toast('「' + it.name + '」をホームにピン留めしたよ');
+    }
+    pref.set('pinsSeeded', '1'); this.save();
+  },
+  render() {
+    const box = $('pins'); box.innerHTML = '';
+    for (let i = 0; i < 4; i++) {
+      const p = this.list[i], b = document.createElement('button');
+      b.type = 'button'; b.className = 'pin' + (p ? '' : ' ghost');
+      b.innerHTML = `<div class="cover">${p && p.img ? `<img alt="" src="${p.img}">` : ''}</div><div class="name"></div>`;
+      b.querySelector('.name').textContent = p ? p.name : 'ピン留めできるよ';
+      if (p) { b.dataset.uri = p.uri; b.title = p.name; b.onclick = () => { if (b.longPressed) { b.longPressed = false; return; } tiles.play(p); }; onHold(b, () => this.toggle(p, p.img)); }
+      else b.onclick = () => sheets.open('libSheet');
+      box.appendChild(b);
+    }
+    tiles.markPlaying(tiles.playingUri);
+  },
+};
+function pickImg(images) { return images && images.length ? (images.find(i => i.width && i.width <= 300) || images[0]).url : ''; }
+
+const sheets = {
+  open(id) { this.close(); $(id).hidden = false; if (id === 'libSheet') tiles.load(); if (id === 'devSheet') devices.load(); },
+  close() { document.querySelectorAll('.sheet-pane').forEach(p => { p.hidden = true; }); },
+};
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => sheets.close());
+$('libOpen').onclick = () => sheets.open('libSheet');
+$('npDevice').onclick = () => sheets.open('devSheet');
 
 // =====================================================================
 // SETTINGS + AUTH
@@ -423,7 +501,7 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => { if (document.visibilityState === 'visible') devices.load(); }, 15000);
 
 (async function boot() {
-  amp.render();
+  amp.render(); pins.render();
   try { if (await SpotifyApi.handleRedirect()) toast('Spotifyにログインしたよ！'); }
   catch (e) { fail(e); }
   if (SpotifyApi.loggedIn()) {
@@ -431,7 +509,7 @@ setInterval(() => { if (document.visibilityState === 'visible') devices.load(); 
   } else {
     player.render();
     $('npTitle').textContent = 'Spotifyにログインしてね';
-    $('npSub').textContent = '右上の 設定 → Spotify から';
+    $('npSub').textContent = '右上の 設定 から';
   }
   Gaia.reconnectKnown();
 })();

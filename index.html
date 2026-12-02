@@ -16,105 +16,100 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><span class="dot"></span>PEACEDECK <span class="lite">LITE</span></div>
-  <button class="chip" id="btChip" type="button" title="BTR15の接続"><span class="led"></span><span id="btChipText">BTR15 · 未接続</span></button>
-  <div class="spacer"></div>
-  <button class="key small" id="installBtn" type="button" hidden>インストール</button>
-  <button class="key small" id="settingsBtn" type="button" aria-label="設定">
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 4h7M12 4h2M2 8h2M7 8h7M2 12h9M14 12h0" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10.5" cy="4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="8" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12.5" cy="12" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-    設定
-  </button>
-</header>
+<div class="home">
+  <!-- left: the cover, as big as the screen allows -->
+  <div class="cover-pane" id="art"><div class="art-empty">♪</div></div>
 
-<main>
-  <!-- PLAYER -->
-  <section class="rack" id="player">
-    <div class="rail"><span>PLAYER</span></div>
-    <div class="rack-body player-body">
-      <div class="art" id="art"><div class="art-empty">♪</div></div>
-      <div class="np">
-        <div class="np-label"><span class="np-dot" id="npDot"></span><span id="npState">NOT PLAYING</span><span id="npDevice"></span></div>
-        <div class="np-title" id="npTitle">Spotifyにログインしてね</div>
-        <div class="np-sub" id="npSub">設定 → Spotify から</div>
-        <div class="seek" id="seek" role="slider" aria-label="再生位置" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <div class="seek-fill" id="seekFill"></div>
-        </div>
-        <div class="times"><span id="tPos">0:00</span><span id="tDur">0:00</span></div>
-      </div>
-      <div class="transport">
-        <div class="counter"><span id="ctrState">‖ PAUSE</span><span class="digits" id="ctrDigits">0000</span><span id="ctrMode">ALL ONE</span></div>
-        <div class="keys">
-          <button class="key tkey" id="prevBtn" type="button"><b>⏮</b><small>PREV</small></button>
-          <button class="key tkey play" id="playBtn" type="button"><b>⏯</b><small>PLAY</small></button>
-          <button class="key tkey" id="nextBtn" type="button"><b>⏭</b><small>NEXT</small></button>
-          <button class="key tkey narrow" id="shufBtn" type="button"><small>SHUF</small></button>
-          <button class="key tkey narrow" id="repBtn" type="button"><small>REP</small></button>
+  <!-- right: everything else -->
+  <section class="side">
+    <header class="side-head">
+      <div class="brand"><span class="dot"></span>PEACEDECK</div>
+      <div class="spacer"></div>
+      <button class="chip" id="btChip" type="button" title="BTR15の接続"><span class="led"></span><span id="btChipText">BTR15</span></button>
+      <button class="icon-btn" id="installBtn" type="button" hidden title="インストール">⤓</button>
+      <button class="icon-btn" id="settingsBtn" type="button" aria-label="設定" title="設定">
+        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2 4h7M12 4h2M2 8h2M7 8h7M2 12h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10.5" cy="4" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="8" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12.5" cy="12" r="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+    </header>
+
+    <div class="now">
+      <div class="label"><span class="np-dot" id="npDot"></span><span id="npState">NOT PLAYING</span>
+        <button class="dev-link" id="npDevice" type="button" title="再生先を変える">再生先 ›</button></div>
+      <div class="np-title" id="npTitle">Spotifyにログインしてね</div>
+      <div class="np-sub" id="npSub">右上の 設定 から</div>
+      <div class="seek" id="seek" role="slider" aria-label="再生位置" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="seek-fill" id="seekFill"></div></div>
+      <div class="times"><span id="tPos">0:00</span><span id="tDur">0:00</span></div>
+
+      <div class="controls">
+        <button class="key" id="prevBtn" type="button" aria-label="前の曲">⏮</button>
+        <button class="key play" id="playBtn" type="button" aria-label="再生/一時停止"><span id="playIcon">▶</span></button>
+        <button class="key" id="nextBtn" type="button" aria-label="次の曲">⏭</button>
+        <button class="mini" id="shufBtn" type="button" title="シャッフル">SHUF</button>
+        <button class="mini" id="repBtn" type="button" title="リピート">REP</button>
+        <div class="spacer"></div>
+        <div class="hvol">
+          <button class="key sq" id="hvDown" type="button" aria-label="音量を下げる">−</button>
+          <button class="key vnum" id="hvNum" type="button" title="音量の詳細"><b id="hvVal">--</b><small id="hvLabel">VOL</small></button>
+          <button class="key sq" id="hvUp" type="button" aria-label="音量を上げる">＋</button>
         </div>
       </div>
     </div>
-  </section>
 
-  <!-- AMP -->
-  <section class="rack" id="amp">
-    <div class="rail"><span>AMP</span></div>
-    <div class="rack-body amp-body">
-      <div class="cell">
-        <div class="cell-head"><span>OUTPUT</span><span class="dim" id="ampSrc">BTR15 · —</span></div>
-        <div class="vol-row">
-          <div class="vol-big"><small>本体音量</small><span id="volNum">--</span><em id="volMax">/60</em></div>
-          <div class="vol-ctl">
-            <input type="range" id="volSlider" min="0" max="60" value="0" disabled aria-label="本体音量">
-            <div class="row3">
-              <button class="key" id="volDown" type="button" disabled>−</button>
-              <button class="key" id="volConnect" type="button">接続</button>
-              <button class="key" id="volUp" type="button" disabled>＋</button>
-            </div>
-            <div class="row2">
-              <button class="key preset" id="presetIem" type="button" disabled>IEM <span>25</span></button>
-              <button class="key preset" id="presetHp" type="button" disabled>ヘッドホン <span>40</span></button>
-            </div>
-          </div>
-        </div>
-        <div class="seg" role="radiogroup" aria-label="動かす音量">
-          <button type="button" data-target="bt" class="on">Bluetooth音量</button>
-          <button type="button" data-target="usb">USB音量</button>
-        </div>
-        <button class="linkbtn" id="volScanAll" type="button">一覧にBTR15が出ないときは：近くの全部の機器から探す</button>
-        <p class="note" id="ampNote">BTR15をBluetooth（BLE）で直接つないで本体の音量を動かすよ。プリセットは長押し（右クリック）で今の音量を登録。</p>
-      </div>
-      <div class="cell">
-        <div class="cell-head"><span>DEVICE</span><span class="dim">Spotify Connect</span></div>
-        <ul class="devices" id="devices"><li class="empty">ログインすると再生先が出るよ</li></ul>
-        <div class="cell-head" style="margin-top:14px"><span>VOLUME</span><span class="dim" id="spVolLabel">Spotify側</span></div>
-        <input type="range" id="spVol" min="0" max="100" value="0" disabled aria-label="Spotifyの音量">
-      </div>
+    <div class="pinned">
+      <div class="pinned-head"><span class="label">PINNED</span><span class="spacer"></span><button class="dev-link" id="libOpen" type="button">すべて ≡</button></div>
+      <div class="pins" id="pins"></div>
     </div>
-  </section>
 
-  <!-- LIBRARY -->
-  <section class="rack grow" id="library">
-    <div class="rail"><span>LIBRARY</span></div>
-    <div class="rack-body lib-body">
-      <div class="lib-head">
+    <!-- sheets slide over the right side -->
+    <div class="sheet-pane" id="libSheet" hidden>
+      <div class="sheet-head">
         <div class="tabs" role="tablist">
           <button class="tab on" type="button" data-tab="playlists" role="tab">プレイリスト</button>
           <button class="tab" type="button" data-tab="albums" role="tab">アルバム</button>
           <button class="tab" type="button" data-tab="recent" role="tab">最近</button>
         </div>
-        <div class="spacer"></div>
-        <span class="user" id="userName"></span>
-        <button class="key small" id="libReload" type="button" title="更新">↻</button>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="libReload" type="button" title="更新">↻</button>
+        <button class="icon-btn" data-close type="button" aria-label="閉じる">✕</button>
       </div>
+      <p class="hint">右クリック（長押し）でホームにピン留め · <span class="user" id="userName"></span></p>
       <div class="tiles" id="tiles"><p class="empty">Spotifyにログインするとライブラリが出るよ</p></div>
     </div>
+
+    <div class="sheet-pane" id="ampSheet" hidden>
+      <div class="sheet-head"><span class="label">OUTPUT</span><span class="dim" id="ampSrc">BTR15 · —</span><span class="spacer"></span><button class="icon-btn" data-close type="button" aria-label="閉じる">✕</button></div>
+      <div class="amp-big"><span id="volNum">--</span><em id="volMax">/60</em></div>
+      <input type="range" id="volSlider" min="0" max="60" value="0" disabled aria-label="本体音量">
+      <div class="row3">
+        <button class="key" id="volDown" type="button" disabled>−</button>
+        <button class="key" id="volConnect" type="button">接続</button>
+        <button class="key" id="volUp" type="button" disabled>＋</button>
+      </div>
+      <div class="row2">
+        <button class="key preset" id="presetIem" type="button" disabled>IEM <span>25</span></button>
+        <button class="key preset" id="presetHp" type="button" disabled>ヘッドホン <span>40</span></button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="動かす音量">
+        <button type="button" data-target="bt" class="on">Bluetooth音量</button>
+        <button type="button" data-target="usb">USB音量</button>
+      </div>
+      <button class="linkbtn" id="volScanAll" type="button">一覧にBTR15が出ないときは：近くの全部の機器から探す</button>
+      <p class="note" id="ampNote">プリセットは右クリック（長押し）で今の音量を登録。</p>
+      <div class="sheet-head" style="margin-top:18px"><span class="label">SPOTIFY VOLUME</span><span class="dim" id="spVolLabel"></span></div>
+      <input type="range" id="spVol" min="0" max="100" value="0" disabled aria-label="Spotifyの音量">
+    </div>
+
+    <div class="sheet-pane" id="devSheet" hidden>
+      <div class="sheet-head"><span class="label">再生先（Spotify Connect）</span><span class="spacer"></span><button class="icon-btn" data-close type="button" aria-label="閉じる">✕</button></div>
+      <ul class="devices" id="devices"><li class="empty">ログインすると再生先が出るよ</li></ul>
+    </div>
   </section>
-</main>
+</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <dialog id="settings">
-  <form method="dialog" class="sheet">
+  <form method="dialog" class="dlg">
     <h2>設定</h2>
     <label class="field">
       <span>テーマ</span>
@@ -131,12 +126,12 @@
     </label>
     <p class="note">Spotify for Developers のアプリ設定で、Redirect URIs に下のURLを追加してね。</p>
     <code class="copy" id="redirectUri"></code>
-    <div class="sheet-row">
+    <div class="dlg-row">
       <button class="key accent" id="loginBtn" type="button">ログイン</button>
       <button class="key" id="logoutBtn" type="button">ログアウト</button>
     </div>
     <p class="note" id="authState"></p>
-    <div class="sheet-row end"><button class="key" value="close">閉じる</button></div>
+    <div class="dlg-row end"><button class="key" value="close">閉じる</button></div>
   </form>
 </dialog>
 
