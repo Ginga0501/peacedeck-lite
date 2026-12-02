@@ -275,7 +275,7 @@ const tiles = {
       }
       if (tab === 'playlists') items = plOrder.apply(items);
       this.cache[tab] = items; this.loadedAt[tab] = Date.now();
-      if (tab === 'playlists') pins.seed(items);
+      if (tab === 'playlists') deck.render();
       if (tab === this.tab) this.render();
     } catch (e) { if (tab === this.tab) box.innerHTML = `<p class="empty"></p>`, box.firstChild.textContent = '読み込めなかった：' + friendly(e); }
   },
@@ -291,9 +291,7 @@ const tiles = {
       b.innerHTML = `<div class="cover">${img ? `<img loading="lazy" decoding="async" alt="" src="${img}">` : ''}</div><div class="name"></div><div class="meta"></div>`;
       b.querySelector('.name').textContent = it.name; b.querySelector('.meta').textContent = it.meta || '';
       b.title = it.name;
-      b.onclick = () => { if (b.longPressed) { b.longPressed = false; return; } this.play(it); };
-      onHold(b, () => pins.toggle(it, img));
-      b.classList.toggle('pinned', pins.has(it.uri));
+      b.onclick = () => { this.play(it); sheets.close(); };
       frag.appendChild(b);
     }
     box.replaceChildren(frag);
@@ -440,59 +438,109 @@ const plOrder = {
   },
 };
 
-const pins = {
-  list: (() => { try { return JSON.parse(pref.get('pins', '[]')) || []; } catch { return []; } })(),
-  save() { this.list = this.list.filter(Boolean); pref.set('pins', JSON.stringify(this.list)); this.render(); if (tiles.cache[tiles.tab]) tiles.render(); },
-  has(uri) { return this.list.some(p => p.uri === uri); },
-  // First run: pin the first four playlists so the home screen isn't empty.
-  seed(items) {
-    if (pref.get('pinsSeeded', '') || this.list.length) return;
-    this.list = items.slice(0, 4).map(it => ({ uri: it.uri, name: it.name, img: pickImg(it.images), track: !!it.track }));
-    pref.set('pinsSeeded', '1'); this.save();
-  },
-  toggle(it, img) {
-    if (this.has(it.uri)) { this.list = this.list.filter(p => p.uri !== it.uri); toast('「' + it.name + '」のピンを外したよ'); }
-    else {
-      if (this.list.length >= 4) this.list.shift();
-      this.list.push({ uri: it.uri, name: it.name, img, track: !!it.track }); toast('「' + it.name + '」をホームにピン留めしたよ');
-    }
-    pref.set('pinsSeeded', '1'); this.save();
-  },
-  // Scroll (two-finger swipe) over a pin: step that slot through the playlists in PC order, skipping ones
-  // already in another slot.
-  wheelAcc: [0, 0, 0, 0],
-  wheel(e, i) {
-    e.preventDefault();
-    const all = tiles.cache.playlists; if (!all || !all.length) { tiles.load(false, 'playlists'); return; }
-    this.wheelAcc[i] += e.deltaY;
-    if (Math.abs(this.wheelAcc[i]) < 60) return;
-    const dir = this.wheelAcc[i] > 0 ? 1 : -1; this.wheelAcc[i] = 0;
-    const others = new Set(this.list.filter((p, k) => p && k !== i).map(p => p.uri));
-    const cur = this.list[i] ? all.findIndex(x => x.uri === this.list[i].uri) : -1;
-    for (let n = 1; n <= all.length; n++) {
-      const it = all[((cur + dir * n) % all.length + all.length) % all.length];
-      if (others.has(it.uri)) continue;
-      this.list[i] = { uri: it.uri, name: it.name, img: pickImg(it.images) };
-      pref.set('pinsSeeded', '1'); pref.set('pins', JSON.stringify(this.list));
-      this.render(); tiles.markPlaying(tiles.playingUri);
-      return;
-    }
-  },
+// Home playlist deck: all playlists in PC order, 4 per page. Horizontal scroll / swipe flips a page like a
+// picture-story show; the ends don't loop, they stretch and spring back (Android 12 style overscroll).
+const deck = {
+  page: +pref.get('deckPage', 0) || 0,
+  acc: 0, lockUntil: 0, stretch: 0, relaxTimer: null,
+  items() { return tiles.cache.playlists || []; },
+  pages() { return Math.max(1, Math.ceil(this.items().length / 4)); },
   render() {
-    const box = $('pins'); box.innerHTML = '';
-    for (let i = 0; i < 4; i++) {
-      const p = this.list[i], b = document.createElement('button');
-      b.type = 'button'; b.className = 'pin' + (p ? '' : ' ghost');
-      b.innerHTML = `<div class="cover">${p && p.img ? `<img alt="" src="${p.img}">` : ''}</div><div class="name"></div>`;
-      b.querySelector('.name').textContent = p ? p.name : 'ピン留めできるよ';
-      b.addEventListener('wheel', e => this.wheel(e, i), { passive: false });
-      if (p) { b.dataset.uri = p.uri; b.title = p.name; b.onclick = () => { if (b.longPressed) { b.longPressed = false; return; } tiles.play(p); }; onHold(b, () => this.toggle(p, p.img)); }
-      else b.onclick = () => sheets.open('libSheet');
-      box.appendChild(b);
+    const box = $('pins'), items = this.items();
+    this.page = Math.min(this.page, this.pages() - 1);
+    const track = document.createElement('div'); track.className = 'deck-track'; track.id = 'deckTrack';
+    if (!items.length) {
+      const pg = document.createElement('div'); pg.className = 'deck-page';
+      for (let i = 0; i < 4; i++) pg.insertAdjacentHTML('beforeend', '<div class="pin ghost"><div class="cover"></div><div class="name">&nbsp;</div></div>');
+      track.appendChild(pg);
     }
+    for (let p = 0; p < this.pages() && items.length; p++) {
+      const pg = document.createElement('div'); pg.className = 'deck-page';
+      for (const it of items.slice(p * 4, p * 4 + 4)) {
+        const b = document.createElement('button'), img = pickImg(it.images);
+        b.type = 'button'; b.className = 'pin'; b.dataset.uri = it.uri; b.title = it.name;
+        b.innerHTML = `<div class="cover">${img ? `<img alt="" loading="lazy" src="${img}">` : ''}</div><div class="name"></div>`;
+        b.querySelector('.name').textContent = it.name;
+        b.onclick = () => { if (this.dragged) return; tiles.play(it); };
+        pg.appendChild(b);
+      }
+      track.appendChild(pg);
+    }
+    box.replaceChildren(track);
+    this.place(false);
     tiles.markPlaying(tiles.playingUri);
   },
+  place(animate = true) {
+    const t = $('deckTrack'); if (!t) return;
+    t.style.transition = animate ? '' : 'none';
+    t.style.transform = `translateX(calc(${-this.page} * (100% + 24px)))`;
+    const dots = $('deckDots'); dots.innerHTML = '';
+    const n = this.pages();
+    for (let i = 0; i < n && n > 1; i++) dots.insertAdjacentHTML('beforeend', `<i class="${i === this.page ? 'on' : ''}"></i>`);
+  },
+  go(dir) {
+    const next = this.page + dir;
+    if (next < 0 || next >= this.pages()) { this.overscroll(dir * 40); return; }
+    this.page = next; pref.set('deckPage', next); this.place();
+  },
+  // Stretch toward the edge being pushed, then spring back once input stops.
+  overscroll(amount) {
+    const box = $('pins');
+    this.stretch = Math.max(-1, Math.min(1, this.stretch + amount / 300));
+    const s = this.stretch;
+    box.style.transition = 'none';
+    box.style.transformOrigin = s > 0 ? 'right center' : 'left center';
+    box.style.transform = `scaleX(${1 + Math.abs(s) * 0.08})`;
+    box.classList.toggle('glow-l', s < 0); box.classList.toggle('glow-r', s > 0);
+    clearTimeout(this.relaxTimer);
+    this.relaxTimer = setTimeout(() => this.relax(), 120);
+  },
+  relax() {
+    const box = $('pins');
+    this.stretch = 0;
+    box.style.transition = 'transform .45s cubic-bezier(.2,.9,.3,1.25)';
+    box.style.transform = 'scaleX(1)';
+    box.classList.remove('glow-l', 'glow-r');
+  },
+  wheel(e) {
+    const dx = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : (e.shiftKey ? e.deltaY : 0);
+    if (!dx) return;
+    e.preventDefault();
+    const atEdge = (dx < 0 && this.page === 0) || (dx > 0 && this.page === this.pages() - 1);
+    if (atEdge) { this.overscroll(dx); this.acc = 0; return; }
+    if (Date.now() < this.lockUntil) return;          // swallow the tail of a fling after a flip
+    this.acc += dx;
+    if (Math.abs(this.acc) >= 60) { this.go(this.acc > 0 ? 1 : -1); this.acc = 0; this.lockUntil = Date.now() + 450; }
+  },
 };
+(() => {
+  const box = $('pins');
+  box.addEventListener('wheel', e => deck.wheel(e), { passive: false });
+  // Touch / mouse drag: follow the finger, flip past 15% of the width.
+  let x0 = null, w = 1, id = null;
+  box.addEventListener('pointerdown', e => { if (e.button) return; x0 = e.clientX; w = box.clientWidth; id = e.pointerId; deck.dragged = false; });
+  box.addEventListener('pointermove', e => {
+    if (x0 === null || e.pointerId !== id) return;
+    const dx = e.clientX - x0;
+    if (!deck.dragged && Math.abs(dx) < 8) return;
+    if (!deck.dragged) { deck.dragged = true; try { box.setPointerCapture(id); } catch { /* ignore */ } }
+    const t = $('deckTrack');
+    const atEdge = (dx > 0 && deck.page === 0) || (dx < 0 && deck.page === deck.pages() - 1);
+    if (atEdge) { deck.stretch = 0; deck.overscroll(-dx * 0.6); return; }
+    t.style.transition = 'none';
+    t.style.transform = `translateX(calc(${-deck.page} * (100% + 24px) + ${dx}px))`;
+  });
+  const end = e => {
+    if (x0 === null || e.pointerId !== id) return;
+    const dx = e.clientX - x0; x0 = null;
+    if (!deck.dragged) return;
+    if (Math.abs(dx) > w * 0.15 && !((dx > 0 && deck.page === 0) || (dx < 0 && deck.page === deck.pages() - 1))) deck.go(dx < 0 ? 1 : -1);
+    else deck.place();
+    deck.relax();
+    setTimeout(() => { deck.dragged = false; }, 0);
+  };
+  box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+})();
 function pickImg(images) { return images && images.length ? (images.find(i => i.width && i.width <= 300) || images[0]).url : ''; }
 
 const sheets = {
@@ -552,7 +600,7 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => { if (document.visibilityState === 'visible') devices.load(); }, 15000);
 
 (async function boot() {
-  amp.render(); pins.render();
+  amp.render(); deck.render();
   try { if (await SpotifyApi.handleRedirect()) toast('Spotifyにログインしたよ！'); }
   catch (e) { fail(e); }
   if (SpotifyApi.loggedIn()) {
