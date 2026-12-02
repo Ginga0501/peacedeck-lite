@@ -1,0 +1,378 @@
+// PeaceDeck Lite: UI wiring.
+'use strict';
+
+const $ = id => document.getElementById(id);
+const pref = {
+  get(k, d) { try { const v = localStorage.getItem('pd.' + k); return v == null ? d : v; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('pd.' + k, v); } catch { /* ignore */ } },
+};
+
+// ---------- toast ----------
+let toastTimer;
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+function fail(e) { console.error(e); toast(friendly(e)); }
+function friendly(e) {
+  if (e && e.reason === 'NO_ACTIVE_DEVICE') return '再生先がないよ。下の DEVICE から選ぶか、Spotifyアプリで一度再生してね';
+  if (e && e.reason === 'PREMIUM_REQUIRED') return '再生の操作にはSpotify Premiumが必要みたい';
+  if (e && e.status === 403) return 'Spotifyに断られちゃった（' + e.message + '）';
+  return (e && e.message) || String(e);
+}
+
+// ---------- theme ----------
+function applyTheme() {
+  const t = pref.get('theme', 'auto');
+  if (t === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', t);
+}
+applyTheme();
+
+const fmt = ms => { const s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const setP = el => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%');
+
+// =====================================================================
+// PLAYER
+// =====================================================================
+const player = {
+  state: null, at: 0, pollTimer: null, artUrl: '', busyUntil: 0,
+
+  async poll() {
+    if (!Spotify.loggedIn()) return;
+    try {
+      const s = await Spotify.api('/me/player', { query: { additional_types: 'episode' } });
+      if (Date.now() < this.busyUntil && s && this.state && s.is_playing !== this.state.is_playing) return; // wait for the command to land
+      this.state = s; this.at = Date.now();
+      this.render();
+      if (s && s.device) devices.markActive(s.device.id, s.device.volume_percent);
+    } catch (e) { if (e.status !== 401) console.warn('poll', e); }
+  },
+
+  start() {
+    this.stop();
+    if (document.visibilityState !== 'visible') return;
+    this.poll();
+    this.pollTimer = setInterval(() => this.poll(), 2000);
+    this.tick = setInterval(() => this.renderProgress(), 250);
+  },
+  stop() { clearInterval(this.pollTimer); clearInterval(this.tick); this.pollTimer = null; },
+
+  position() {
+    const s = this.state; if (!s || !s.item) return 0;
+    return Math.min(s.item.duration_ms, s.progress_ms + (s.is_playing ? Date.now() - this.at : 0));
+  },
+
+  render() {
+    const s = this.state, item = s && s.item;
+    $('npDot').classList.toggle('on', !!(s && s.is_playing));
+    $('npState').textContent = s ? (s.is_playing ? 'NOW PLAYING' : 'PAUSED') : 'NOT PLAYING';
+    $('npDevice').textContent = s && s.device ? ' · ' + s.device.name : '';
+    if (item) {
+      $('npTitle').textContent = item.name;
+      const artists = item.artists ? item.artists.map(a => a.name).join(', ') : (item.show && item.show.name) || '';
+      const album = item.album ? item.album.name : '';
+      $('npSub').textContent = [artists, album].filter(Boolean).join(' · ');
+      const imgs = (item.album && item.album.images) || item.images || [];
+      const url = imgs.length ? (imgs.find(i => i.width && i.width <= 320) || imgs[0]).url : '';
+      if (url !== this.artUrl) {
+        this.artUrl = url;
+        $('art').innerHTML = url ? `<img alt="" src="${url}">` : '<div class="art-empty">♪</div>';
+      }
+      document.title = item.name + ' · PeaceDeck Lite';
+    } else if (Spotify.loggedIn()) {
+      $('npTitle').textContent = '何も再生してないよ';
+      $('npSub').textContent = 'ライブラリから選ぶか、Spotifyアプリで再生してね';
+      if (this.artUrl) { this.artUrl = ''; $('art').innerHTML = '<div class="art-empty">♪</div>'; }
+      document.title = 'PeaceDeck Lite';
+    }
+    const playing = !!(s && s.is_playing);
+    $('playBtn').classList.toggle('lit', playing);
+    $('playBtn').querySelector('small').textContent = playing ? 'PAUSE' : 'PLAY';
+    $('ctrState').textContent = playing ? '▶ PLAY' : '‖ PAUSE';
+    $('ctrState').classList.toggle('lit', playing);
+    $('shufBtn').classList.toggle('on', !!(s && s.shuffle_state));
+    const rep = s ? s.repeat_state : 'off';
+    $('repBtn').classList.toggle('on', rep !== 'off');
+    $('repBtn').querySelector('small').textContent = rep === 'track' ? 'ONE' : 'REP';
+    $('ctrMode').textContent = rep === 'context' ? 'ALL' : rep === 'track' ? 'ONE' : 'OFF';
+    tiles.markPlaying(s && s.context && s.context.uri);
+    this.renderProgress();
+  },
+
+  renderProgress() {
+    const s = this.state, dur = s && s.item ? s.item.duration_ms : 0, pos = this.position();
+    $('seekFill').style.width = dur ? (pos / dur * 100) + '%' : '0';
+    $('seek').setAttribute('aria-valuenow', dur ? Math.round(pos / dur * 100) : 0);
+    $('tPos').textContent = fmt(pos); $('tDur').textContent = fmt(dur);
+    const sec = Math.floor(pos / 1000);
+    $('ctrDigits').textContent = String(Math.min(99, Math.floor(sec / 60))).padStart(2, '0') + String(sec % 60).padStart(2, '0');
+  },
+
+  async cmd(fn, optimistic) {
+    if (!Spotify.loggedIn()) { openSettings(); return; }
+    if (optimistic && this.state) { optimistic(this.state); this.at = Date.now(); this.render(); this.busyUntil = Date.now() + 1500; }
+    try { await fn(); } catch (e) { fail(e); }
+    setTimeout(() => this.poll(), 400);
+  },
+};
+
+$('playBtn').onclick = () => {
+  const playing = player.state && player.state.is_playing;
+  player.cmd(() => Spotify.api('/me/player/' + (playing ? 'pause' : 'play'), { method: 'PUT' }),
+    s => { s.progress_ms = player.position(); s.is_playing = !playing; });
+};
+$('prevBtn').onclick = () => player.cmd(() => Spotify.api('/me/player/previous', { method: 'POST' }));
+$('nextBtn').onclick = () => player.cmd(() => Spotify.api('/me/player/next', { method: 'POST' }));
+$('shufBtn').onclick = () => {
+  const v = !(player.state && player.state.shuffle_state);
+  player.cmd(() => Spotify.api('/me/player/shuffle', { method: 'PUT', query: { state: v } }), s => { s.shuffle_state = v; });
+};
+$('repBtn').onclick = () => {
+  const order = ['off', 'context', 'track'];
+  const cur = player.state ? player.state.repeat_state : 'off';
+  const next = order[(order.indexOf(cur) + 1) % 3];
+  player.cmd(() => Spotify.api('/me/player/repeat', { method: 'PUT', query: { state: next } }), s => { s.repeat_state = next; });
+};
+function seekTo(frac) {
+  const s = player.state; if (!s || !s.item) return;
+  const ms = Math.round(Math.max(0, Math.min(1, frac)) * s.item.duration_ms);
+  player.cmd(() => Spotify.api('/me/player/seek', { method: 'PUT', query: { position_ms: ms } }), st => { st.progress_ms = ms; });
+}
+$('seek').addEventListener('pointerdown', e => { const r = e.currentTarget.getBoundingClientRect(); seekTo((e.clientX - r.left) / r.width); });
+$('seek').addEventListener('keydown', e => {
+  const s = player.state; if (!s || !s.item) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    seekTo((player.position() + (e.key === 'ArrowLeft' ? -10000 : 10000)) / s.item.duration_ms);
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input, select, textarea, dialog[open]')) return;
+  if (e.code === 'Space' && !e.target.closest('button')) { e.preventDefault(); $('playBtn').click(); }
+  else if (e.key === 'MediaTrackNext') $('nextBtn').click();
+  else if (e.key === 'MediaTrackPrevious') $('prevBtn').click();
+});
+
+// =====================================================================
+// SPOTIFY CONNECT DEVICES + SPOTIFY VOLUME
+// =====================================================================
+const devices = {
+  list: [], activeId: null,
+  async load() {
+    if (!Spotify.loggedIn()) return;
+    try { const j = await Spotify.api('/me/player/devices'); this.list = (j && j.devices) || []; this.render(); }
+    catch (e) { console.warn('devices', e); }
+  },
+  markActive(id, vol) {
+    if (id !== this.activeId) { this.activeId = id; this.render(); }
+    const sl = $('spVol');
+    if (vol != null && document.activeElement !== sl && Date.now() > this.volBusy) { sl.value = vol; setP(sl); }
+    sl.disabled = vol == null;
+  },
+  volBusy: 0,
+  render() {
+    const ul = $('devices');
+    if (!this.list.length) { ul.innerHTML = '<li class="empty">再生先が見つからないよ。Spotifyアプリを開いてね</li>'; return; }
+    ul.innerHTML = '';
+    for (const d of this.list) {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.type = 'button'; b.className = d.id === this.activeId || d.is_active ? 'on' : '';
+      b.innerHTML = `<b></b><span>${d.type}</span>`; b.querySelector('b').textContent = d.name;
+      b.onclick = () => player.cmd(() => Spotify.api('/me/player', { method: 'PUT', body: { device_ids: [d.id], play: !!(player.state && player.state.is_playing) } }))
+        .then(() => setTimeout(() => this.load(), 800));
+      li.appendChild(b); ul.appendChild(li);
+    }
+  },
+};
+let spVolTimer;
+$('spVol').addEventListener('input', e => {
+  setP(e.target); devices.volBusy = Date.now() + 2000;
+  clearTimeout(spVolTimer);
+  spVolTimer = setTimeout(() => Spotify.api('/me/player/volume', { method: 'PUT', query: { volume_percent: e.target.value } }).catch(fail), 150);
+});
+
+// =====================================================================
+// LIBRARY
+// =====================================================================
+const tiles = {
+  tab: pref.get('libTab', 'playlists'), cache: {}, loadedAt: {}, playingUri: null,
+
+  async load(force) {
+    const tab = this.tab, box = $('tiles');
+    if (!Spotify.loggedIn()) { box.innerHTML = '<p class="empty">Spotifyにログインするとライブラリが出るよ</p>'; return; }
+    if (!force && this.cache[tab] && Date.now() - this.loadedAt[tab] < 5 * 60 * 1000) { this.render(); return; }
+    if (!this.cache[tab]) box.innerHTML = '<p class="empty">読み込み中…</p>';
+    try {
+      let items = [];
+      if (tab === 'playlists') {
+        for (let url = '/me/playlists?limit=50'; url && items.length < 200;) {
+          const j = await Spotify.api(url); items.push(...j.items.filter(Boolean).map(p => ({
+            uri: p.uri, name: p.name, meta: (p.tracks ? p.tracks.total + '曲' : '') + (p.owner ? ' · ' + p.owner.display_name : ''), images: p.images,
+          }))); url = j.next;
+        }
+      } else if (tab === 'albums') {
+        for (let url = '/me/albums?limit=50'; url && items.length < 200;) {
+          const j = await Spotify.api(url); items.push(...j.items.map(({ album: a }) => ({
+            uri: a.uri, name: a.name, meta: a.artists.map(x => x.name).join(', '), images: a.images,
+          }))); url = j.next;
+        }
+      } else {
+        const j = await Spotify.api('/me/player/recently-played', { query: { limit: 50 } });
+        const seen = new Set();
+        for (const { track: t } of j.items) {
+          if (!t || seen.has(t.uri)) continue; seen.add(t.uri);
+          items.push({ uri: t.uri, track: true, name: t.name, meta: t.artists.map(x => x.name).join(', '), images: t.album.images });
+        }
+      }
+      this.cache[tab] = items; this.loadedAt[tab] = Date.now();
+      if (tab === this.tab) this.render();
+    } catch (e) { if (tab === this.tab) box.innerHTML = `<p class="empty"></p>`, box.firstChild.textContent = '読み込めなかった：' + friendly(e); }
+  },
+
+  render() {
+    const box = $('tiles'), items = this.cache[this.tab] || [];
+    if (!items.length) { box.innerHTML = '<p class="empty">ここには何もないみたい</p>'; return; }
+    const frag = document.createDocumentFragment();
+    for (const it of items) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'tile'; b.dataset.uri = it.uri;
+      const img = it.images && it.images.length ? (it.images.find(i => i.width && i.width <= 300) || it.images[it.images.length - 1] || it.images[0]).url : '';
+      b.innerHTML = `<div class="cover">${img ? `<img loading="lazy" decoding="async" alt="" src="${img}">` : ''}</div><div class="name"></div><div class="meta"></div>`;
+      b.querySelector('.name').textContent = it.name; b.querySelector('.meta').textContent = it.meta || '';
+      b.title = it.name;
+      b.onclick = () => this.play(it);
+      frag.appendChild(b);
+    }
+    box.replaceChildren(frag);
+    this.markPlaying(this.playingUri);
+  },
+
+  play(it) {
+    const body = it.track ? { uris: [it.uri] } : { context_uri: it.uri };
+    const deviceId = player.state && player.state.device ? null : (devices.list[0] && devices.list[0].id);
+    player.cmd(() => Spotify.api('/me/player/play', { method: 'PUT', body, query: deviceId ? { device_id: deviceId } : null }));
+  },
+
+  markPlaying(uri) {
+    this.playingUri = uri;
+    document.querySelectorAll('.tile').forEach(t => t.classList.toggle('playing', !!uri && t.dataset.uri === uri));
+  },
+};
+document.querySelectorAll('.tab').forEach(b => {
+  b.classList.toggle('on', b.dataset.tab === tiles.tab);
+  b.onclick = () => {
+    tiles.tab = b.dataset.tab; pref.set('libTab', tiles.tab);
+    document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === b));
+    tiles.load();
+  };
+});
+$('libReload').onclick = () => { tiles.load(true); devices.load(); };
+
+// =====================================================================
+// AMP: BTR15 volume over Web Bluetooth
+// =====================================================================
+const amp = {
+  target: pref.get('volTarget', 'bt'),
+  presets: { iem: +pref.get('volIem', 25), hp: +pref.get('volHeadphone', 40) },
+  id() { return this.target === 'usb' ? Gaia.ID.usb : Gaia.ID.bt; },
+  render() {
+    const on = Gaia.connected, v = Gaia.value(this.id()), lim = Gaia.limit();
+    $('btChip').classList.toggle('on', on);
+    $('btChipText').textContent = on ? (Gaia.name || 'BTR15') + ' · BLE接続中' : 'BTR15 · ' + Gaia.status;
+    $('ampSrc').textContent = 'BTR15 · ' + (on ? (this.target === 'usb' ? 'USB' : 'BLE') : '—');
+    $('volNum').textContent = on && v >= 0 ? v : '--';
+    $('volMax').textContent = lim < 60 ? `/60（上限${lim}）` : '/60';
+    const sl = $('volSlider');
+    sl.disabled = !on;
+    if (on && v >= 0 && document.activeElement !== sl) { sl.value = v; }
+    setP(sl);
+    ['volDown', 'volUp', 'presetIem', 'presetHp'].forEach(k => { $(k).disabled = !on; });
+    $('volConnect').textContent = on ? '切断' : '接続';
+    $('presetIem').querySelector('span').textContent = this.presets.iem;
+    $('presetHp').querySelector('span').textContent = this.presets.hp;
+    $('presetIem').classList.toggle('lit', on && v === Math.min(lim, this.presets.iem));
+    $('presetHp').classList.toggle('lit', on && v === Math.min(lim, this.presets.hp));
+    document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
+    const note = $('ampNote');
+    if (!Gaia.supported()) { note.textContent = 'このブラウザはWeb Bluetoothに対応してないよ。ChromebookのChromeで開いてね'; note.classList.add('warn'); $('volConnect').disabled = true; }
+  },
+  step(d) { const v = Gaia.value(this.id()); if (v >= 0) Gaia.set(this.id(), v + d); },
+};
+Gaia.onChange(() => amp.render());
+$('volConnect').onclick = async () => {
+  if (Gaia.connected) { Gaia.disconnect(); return; }
+  try { await Gaia.connect(); } catch (e) { if (e.name !== 'NotFoundError') fail(e); }
+};
+$('btChip').onclick = () => $('volConnect').click();
+$('volDown').onclick = () => amp.step(-1);
+$('volUp').onclick = () => amp.step(1);
+$('volSlider').addEventListener('input', e => { setP(e.target); Gaia.set(amp.id(), +e.target.value); });
+for (const [btnId, key, prefKey] of [['presetIem', 'iem', 'volIem'], ['presetHp', 'hp', 'volHeadphone']]) {
+  const b = $(btnId);
+  b.onclick = () => { if (!b.longPressed) Gaia.set(amp.id(), amp.presets[key]); b.longPressed = false; };
+  const register = () => {
+    const v = Gaia.value(amp.id()); if (v < 0) return;
+    amp.presets[key] = v; pref.set(prefKey, v); amp.render();
+    toast(`今の音量 ${v} を「${key === 'iem' ? 'IEM' : 'ヘッドホン'}」に登録したよ`);
+  };
+  b.addEventListener('contextmenu', e => { e.preventDefault(); register(); });
+  let lp;
+  b.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') lp = setTimeout(() => { b.longPressed = true; register(); }, 600); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => b.addEventListener(t, () => clearTimeout(lp)));
+}
+document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { amp.target = b.dataset.target; pref.set('volTarget', amp.target); amp.render(); });
+
+// =====================================================================
+// SETTINGS + AUTH
+// =====================================================================
+function openSettings() {
+  $('clientIdInput').value = Spotify.clientId();
+  $('redirectUri').textContent = Spotify.redirectUri();
+  $('themeSel').value = pref.get('theme', 'auto');
+  renderAuth();
+  $('settings').showModal();
+}
+function renderAuth() {
+  $('authState').textContent = Spotify.loggedIn() ? 'ログイン中' + (userName ? '：' + userName : '') : 'まだログインしてないよ';
+  $('logoutBtn').disabled = !Spotify.loggedIn();
+}
+$('settingsBtn').onclick = openSettings;
+$('themeSel').onchange = e => { pref.set('theme', e.target.value); applyTheme(); };
+$('clientIdInput').onchange = e => Spotify.setClientId(e.target.value);
+$('redirectUri').onclick = () => navigator.clipboard && navigator.clipboard.writeText(Spotify.redirectUri()).then(() => toast('コピーしたよ'));
+$('loginBtn').onclick = () => { Spotify.setClientId($('clientIdInput').value); Spotify.login().catch(fail); };
+$('logoutBtn').onclick = () => { Spotify.logout(); userName = ''; $('userName').textContent = ''; renderAuth(); player.state = null; player.render(); tiles.cache = {}; tiles.load(); };
+
+let userName = '';
+async function loadUser() {
+  try { const me = await Spotify.api('/me'); userName = me.display_name || me.id; $('userName').textContent = userName; }
+  catch (e) { console.warn('me', e); }
+}
+
+// ---------- install (PWA) ----------
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('installBtn').hidden = false; });
+$('installBtn').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('installBtn').hidden = true; };
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// ---------- lifecycle: nothing polls while hidden ----------
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { player.start(); tiles.load(); devices.load(); }
+  else player.stop();
+});
+setInterval(() => { if (document.visibilityState === 'visible') devices.load(); }, 15000);
+
+(async function boot() {
+  amp.render();
+  try { if (await Spotify.handleRedirect()) toast('Spotifyにログインしたよ！'); }
+  catch (e) { fail(e); }
+  if (Spotify.loggedIn()) {
+    loadUser(); player.start(); devices.load(); tiles.load();
+  } else {
+    player.render();
+    $('npTitle').textContent = 'Spotifyにログインしてね';
+    $('npSub').textContent = '右上の 設定 → Spotify から';
+  }
+  Gaia.reconnectKnown();
+})();
