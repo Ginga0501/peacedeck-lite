@@ -245,11 +245,12 @@ const local = {
 const tiles = {
   tab: pref.get('libTab', 'playlists'), cache: {}, loadedAt: {}, playingUri: null,
 
-  async load(force) {
-    const tab = this.tab, box = $('tiles');
-    if (!SpotifyApi.loggedIn()) { box.innerHTML = '<p class="empty">Spotifyにログインするとライブラリが出るよ</p>'; return; }
-    if (!force && this.cache[tab] && Date.now() - this.loadedAt[tab] < 5 * 60 * 1000) { this.render(); return; }
-    if (!this.cache[tab]) box.innerHTML = '<p class="empty">読み込み中…</p>';
+  // tab defaults to the visible one; pins call load(false, 'playlists') in the background.
+  async load(force, tab = this.tab) {
+    const box = $('tiles'), shown = tab === this.tab;
+    if (!SpotifyApi.loggedIn()) { if (shown) box.innerHTML = '<p class="empty">Spotifyにログインするとライブラリが出るよ</p>'; return; }
+    if (!force && this.cache[tab] && Date.now() - this.loadedAt[tab] < 5 * 60 * 1000) { if (shown) this.render(); return; }
+    if (!this.cache[tab] && shown) box.innerHTML = '<p class="empty">読み込み中…</p>';
     try {
       let items = [];
       if (tab === 'playlists') {
@@ -272,6 +273,7 @@ const tiles = {
           items.push({ uri: t.uri, track: true, name: t.name, meta: t.artists.map(x => x.name).join(', '), images: t.album.images });
         }
       }
+      if (tab === 'playlists') items = plOrder.apply(items);
       this.cache[tab] = items; this.loadedAt[tab] = Date.now();
       if (tab === 'playlists') pins.seed(items);
       if (tab === this.tab) this.render();
@@ -418,9 +420,29 @@ $('hvDown').onclick = () => homeVol.step(-1);
 $('hvUp').onclick = () => homeVol.step(1);
 $('hvNum').onclick = () => sheets.open('ampSheet');
 
+// Playlist order shared with the PC app: its %LOCALAPPDATA%\PeaceDeck\playlist_order.txt (one URI per line).
+// Same rule as PlaylistOrder.Apply there: playlists missing from the file come first, then the file's order.
+const plOrder = {
+  list: (() => { try { return JSON.parse(pref.get('plOrder', '[]')) || []; } catch { return []; } })(),
+  apply(items) {
+    if (!this.list.length) return items;
+    const rank = new Map(); this.list.forEach((u, i) => { if (!rank.has(u)) rank.set(u, i); });
+    const fresh = items.filter(x => !rank.has(x.uri));
+    const known = items.filter(x => rank.has(x.uri)).sort((a, b) => rank.get(a.uri) - rank.get(b.uri));
+    return fresh.concat(known);
+  },
+  import(text) {
+    const uris = text.split(/\r?\n/).map(x => x.trim().replace(/^\uFEFF/, '')).filter(x => x.startsWith('spotify:'));
+    if (!uris.length) throw new Error('プレイリストの並び順が入ってないファイルみたい');
+    this.list = uris; pref.set('plOrder', JSON.stringify(uris));
+    delete tiles.cache.playlists; tiles.load(true, 'playlists');
+    return uris.length;
+  },
+};
+
 const pins = {
   list: (() => { try { return JSON.parse(pref.get('pins', '[]')) || []; } catch { return []; } })(),
-  save() { pref.set('pins', JSON.stringify(this.list)); this.render(); tiles.render(); },
+  save() { this.list = this.list.filter(Boolean); pref.set('pins', JSON.stringify(this.list)); this.render(); if (tiles.cache[tiles.tab]) tiles.render(); },
   has(uri) { return this.list.some(p => p.uri === uri); },
   // First run: pin the first four playlists so the home screen isn't empty.
   seed(items) {
@@ -436,6 +458,26 @@ const pins = {
     }
     pref.set('pinsSeeded', '1'); this.save();
   },
+  // Scroll (two-finger swipe) over a pin: step that slot through the playlists in PC order, skipping ones
+  // already in another slot.
+  wheelAcc: [0, 0, 0, 0],
+  wheel(e, i) {
+    e.preventDefault();
+    const all = tiles.cache.playlists; if (!all || !all.length) { tiles.load(false, 'playlists'); return; }
+    this.wheelAcc[i] += e.deltaY;
+    if (Math.abs(this.wheelAcc[i]) < 60) return;
+    const dir = this.wheelAcc[i] > 0 ? 1 : -1; this.wheelAcc[i] = 0;
+    const others = new Set(this.list.filter((p, k) => p && k !== i).map(p => p.uri));
+    const cur = this.list[i] ? all.findIndex(x => x.uri === this.list[i].uri) : -1;
+    for (let n = 1; n <= all.length; n++) {
+      const it = all[((cur + dir * n) % all.length + all.length) % all.length];
+      if (others.has(it.uri)) continue;
+      this.list[i] = { uri: it.uri, name: it.name, img: pickImg(it.images) };
+      pref.set('pinsSeeded', '1'); pref.set('pins', JSON.stringify(this.list));
+      this.render(); tiles.markPlaying(tiles.playingUri);
+      return;
+    }
+  },
   render() {
     const box = $('pins'); box.innerHTML = '';
     for (let i = 0; i < 4; i++) {
@@ -443,6 +485,7 @@ const pins = {
       b.type = 'button'; b.className = 'pin' + (p ? '' : ' ghost');
       b.innerHTML = `<div class="cover">${p && p.img ? `<img alt="" src="${p.img}">` : ''}</div><div class="name"></div>`;
       b.querySelector('.name').textContent = p ? p.name : 'ピン留めできるよ';
+      b.addEventListener('wheel', e => this.wheel(e, i), { passive: false });
       if (p) { b.dataset.uri = p.uri; b.title = p.name; b.onclick = () => { if (b.longPressed) { b.longPressed = false; return; } tiles.play(p); }; onHold(b, () => this.toggle(p, p.img)); }
       else b.onclick = () => sheets.open('libSheet');
       box.appendChild(b);
@@ -467,7 +510,7 @@ function openSettings() {
   $('clientIdInput').value = SpotifyApi.clientId();
   $('redirectUri').textContent = SpotifyApi.redirectUri();
   $('themeSel').value = pref.get('theme', 'auto');
-  renderAuth();
+  renderAuth(); renderOrderState();
   $('settings').showModal();
 }
 function renderAuth() {
@@ -475,6 +518,14 @@ function renderAuth() {
   $('logoutBtn').disabled = !SpotifyApi.loggedIn();
 }
 $('settingsBtn').onclick = openSettings;
+$('orderFile').onchange = async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try { const n = plOrder.import(await f.text()); renderOrderState(); toast('PC版の並び順を読み込んだよ（' + n + '件）'); }
+  catch (err) { fail(err); }
+};
+$('orderReset').onclick = () => { plOrder.list = []; pref.set('plOrder', '[]'); renderOrderState(); delete tiles.cache.playlists; tiles.load(true, 'playlists'); };
+function renderOrderState() { $('orderState').textContent = plOrder.list.length ? '読み込み済み（' + plOrder.list.length + '件）' : 'まだ読み込んでないよ（Spotifyの順で表示中）'; }
 $('themeSel').onchange = e => { pref.set('theme', e.target.value); applyTheme(); };
 $('clientIdInput').onchange = e => SpotifyApi.setClientId(e.target.value);
 $('redirectUri').onclick = () => navigator.clipboard && navigator.clipboard.writeText(SpotifyApi.redirectUri()).then(() => toast('コピーしたよ'));
@@ -505,7 +556,7 @@ setInterval(() => { if (document.visibilityState === 'visible') devices.load(); 
   try { if (await SpotifyApi.handleRedirect()) toast('Spotifyにログインしたよ！'); }
   catch (e) { fail(e); }
   if (SpotifyApi.loggedIn()) {
-    loadUser(); player.start(); devices.load(); tiles.load(); local.start();
+    loadUser(); player.start(); devices.load(); tiles.load(false, 'playlists'); local.start();
   } else {
     player.render();
     $('npTitle').textContent = 'Spotifyにログインしてね';

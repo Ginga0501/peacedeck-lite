@@ -131,6 +131,13 @@
       <button class="key" id="logoutBtn" type="button">ログアウト</button>
     </div>
     <p class="note" id="authState"></p>
+    <h3>プレイリストの並び順</h3>
+    <p class="note">PC版の <code>%LOCALAPPDATA%\PeaceDeck\playlist_order.txt</code> を読み込むと、同じ順番で並ぶよ。ホームのピンの上でスクロールすると、この順番で切り替わるよ。</p>
+    <div class="dlg-row">
+      <label class="key file">ファイルを選ぶ<input type="file" id="orderFile" accept=".txt,text/plain" hidden></label>
+      <button class="key" id="orderReset" type="button">元に戻す</button>
+    </div>
+    <p class="note" id="orderState"></p>
     <div class="dlg-row end"><button class="key" value="close">閉じる</button></div>
   </form>
 </dialog>

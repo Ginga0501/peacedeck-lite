@@ -163,6 +163,8 @@ dialog::backdrop { background: #0008; }
 .field input, .field select { background: var(--surface2); border: 1px solid var(--line-strong); border-radius: 4px; padding: 7px 9px; color: var(--text); }
 .copy { display: block; background: var(--slot); padding: 8px 10px; border-radius: 4px; font-size: 11px; word-break: break-all; cursor: copy; user-select: all; }
 .dlg-row { display: flex; gap: 8px; }
+.key.file { cursor: pointer; }
+.dlg code { font-size: 11px; color: var(--dim); }
 .dlg-row.end { justify-content: flex-end; }
 
 /* ---------- smaller / taller screens ---------- */
