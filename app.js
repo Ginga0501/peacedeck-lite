@@ -272,6 +272,7 @@ $('libReload').onclick = () => { tiles.load(true); devices.load(); };
 // =====================================================================
 // AMP: BTR15 volume over Web Bluetooth
 // =====================================================================
+const defaultAmpNote = $('ampNote').textContent;
 const amp = {
   target: pref.get('volTarget', 'bt'),
   presets: { iem: +pref.get('volIem', 25), hp: +pref.get('volHeadphone', 40) },
@@ -295,15 +296,23 @@ const amp = {
     $('presetHp').classList.toggle('lit', on && v === Math.min(lim, this.presets.hp));
     document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
     const note = $('ampNote');
+    if (Gaia.lastError && !on) { note.textContent = '接続エラー：' + Gaia.lastError; note.classList.add('warn'); }
+    else { note.textContent = defaultAmpNote; note.classList.remove('warn'); }
+    $('volScanAll').hidden = on;
     if (!Gaia.supported()) { note.textContent = 'このブラウザはWeb Bluetoothに対応してないよ。ChromebookのChromeで開いてね'; note.classList.add('warn'); $('volConnect').disabled = true; }
   },
   step(d) { const v = Gaia.value(this.id()); if (v >= 0) Gaia.set(this.id(), v + d); },
 };
 Gaia.onChange(() => amp.render());
-$('volConnect').onclick = async () => {
-  if (Gaia.connected) { Gaia.disconnect(); return; }
-  try { await Gaia.connect(); } catch (e) { if (e.name !== 'NotFoundError') fail(e); }
-};
+async function btConnect(all) {
+  try { await Gaia.connect(all); }
+  catch (e) {
+    if (e.name === 'NotFoundError' && /cancel/i.test(e.message)) return;   // picker closed
+    fail(e); amp.render();
+  }
+}
+$('volConnect').onclick = () => { if (Gaia.connected) Gaia.disconnect(); else btConnect(false); };
+$('volScanAll').onclick = () => btConnect(true);
 $('btChip').onclick = () => $('volConnect').click();
 $('volDown').onclick = () => amp.step(-1);
 $('volUp').onclick = () => amp.step(1);

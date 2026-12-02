@@ -17,6 +17,7 @@ const Gaia = (() => {
   let pendingSet = new Map(), setTimer = null, lastSet = 0;
   let pollTimer = null;
   let autoRetry = 0;
+  let lastError = '';
 
   const supported = () => !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
   const fire = () => listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } });
@@ -46,13 +47,17 @@ const Gaia = (() => {
     device = dev;
     device.removeEventListener('gattserverdisconnected', onDisconnected);
     device.addEventListener('gattserverdisconnected', onDisconnected);
-    setStatus('接続中…');
-    const server = await device.gatt.connect();
-    const svc = await server.getPrimaryService(SVC);
-    cmd = await svc.getCharacteristic(CMD);
-    rsp = await svc.getCharacteristic(RSP);
+    const step = async (label, p) => {
+      setStatus(label + '…');
+      try { return await p(); }
+      catch (e) { const err = new Error(label + 'で失敗：' + (e.name ? e.name + ' ' : '') + e.message); err.step = label; err.cause = e; throw err; }
+    };
+    const server = await step('BLE接続', () => device.gatt.connect());
+    const svc = await step('GAIAサービス取得', () => server.getPrimaryService(SVC));
+    cmd = await step('コマンド特性取得', () => svc.getCharacteristic(CMD));
+    rsp = await step('応答特性取得', () => svc.getCharacteristic(RSP));
     rsp.addEventListener('characteristicvaluechanged', onNotify);
-    await rsp.startNotifications();
+    await step('通知の登録', () => rsp.startNotifications());
     connected = true; autoRetry = 0;
     setStatus('BLE接続');
     [ID.maxVol, ID.bt, ID.usb].forEach(get);
@@ -60,14 +65,17 @@ const Gaia = (() => {
   }
 
   // Must be called from a user gesture (button click): Chrome shows its device picker.
-  async function connect() {
+  // all = true lists every nearby BLE device (for when the BTR15 advertises under an unexpected name).
+  async function connect(all) {
     if (!supported()) throw new Error('このブラウザはWeb Bluetoothに対応してないみたい');
-    const dev = await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: 'FiiO' }, { namePrefix: 'FIIO' }, { namePrefix: 'BTR15' }, { services: [SVC] }],
-      optionalServices: [SVC],
-    });
+    if (navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()))
+      throw new Error('Bluetoothがオフか、使えない状態みたい');
+    const dev = await navigator.bluetooth.requestDevice(all
+      ? { acceptAllDevices: true, optionalServices: [SVC] }
+      : { filters: [{ namePrefix: 'FiiO' }, { namePrefix: 'FIIO' }, { namePrefix: 'Fiio' }, { namePrefix: 'BTR' }, { services: [SVC] }], optionalServices: [SVC] });
+    lastError = '';
     try { await open(dev); }
-    catch (e) { drop('つながらなかった: ' + e.message); throw e; }
+    catch (e) { lastError = e.message; drop('つながらなかった'); try { dev.gatt.disconnect(); } catch { /* ignore */ } throw e; }
   }
 
   // Reconnect to a device picked earlier without the picker (Chrome's getDevices, needs permission persistence).
@@ -123,6 +131,7 @@ const Gaia = (() => {
     ID, supported, connect, reconnectKnown, disconnect, set, value, limit,
     get connected() { return connected; }, get status() { return status; },
     get name() { return device ? device.name : ''; },
+    get lastError() { return lastError; },
     onChange(f) { listeners.add(f); },
   };
 })();
