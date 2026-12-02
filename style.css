@@ -73,7 +73,7 @@ button, input, select { font: inherit; color: inherit; }
 /* layout */
 main { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 10px; min-height: 0; overflow: auto; }
 .rack { display: flex; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; flex: none; }
-.rack.grow { flex: 1; min-height: 320px; }
+.rack.grow { flex: 1; min-height: 180px; }
 .rail {
   width: 34px; flex: none; border-right: 1px solid var(--line); display: flex; align-items: center; justify-content: center;
   background-image: radial-gradient(var(--line-strong) 1.2px, transparent 1.4px); background-size: 8px 8px; background-position: 4px 4px;
@@ -175,6 +175,30 @@ dialog::backdrop { background: #0008; }
 .copy { display: block; background: var(--slot); padding: 8px 10px; border-radius: 4px; font-size: 11px; word-break: break-all; cursor: copy; user-select: all; }
 .sheet-row { display: flex; gap: 8px; }
 .sheet-row.end { justify-content: flex-end; }
+
+/* short screens (Chromebook laptops ~ 700px tall): keep everything on one screen, the library scrolls inside */
+@media (max-height: 860px) and (min-width: 881px) {
+  main { gap: 8px; padding: 8px; }
+  .player-body { grid-template-columns: 112px 1fr auto; padding: 10px 16px; gap: 20px; }
+  .art { width: 112px; height: 112px; }
+  .np-title { font-size: 22px; margin: 4px 0 2px; }
+  .seek { margin-top: 8px; }
+  .tkey { width: 56px; height: 52px; }
+  .tkey.narrow { width: 38px; }
+  .cell { padding: 10px 18px; }
+  .cell-head { margin-bottom: 6px; }
+  .vol-big span { font-size: 36px; }
+  .key { min-height: 28px; padding: 4px 10px; }
+  .seg { margin-top: 8px; }
+  .linkbtn { margin-top: 6px; }
+  .note:not(.warn) { display: none; }
+  .devices { max-height: 84px; }
+  .devices li button { padding: 4px 10px; }
+  .lib-body { padding: 8px 14px; }
+  .lib-head { margin-bottom: 8px; }
+  .tab { padding: 3px 14px; }
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+}
 
 /* narrow screens (Chromebook split view, tablets) */
 @media (max-width: 880px) {

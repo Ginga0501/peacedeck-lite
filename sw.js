@@ -1,5 +1,5 @@
 // PeaceDeck Lite service worker: caches the app shell so it opens instantly (and offline). Spotify calls are never cached.
-const CACHE = 'pd-lite-v7';
+const CACHE = 'pd-lite-v8';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'spotify.js', 'gaia.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
