@@ -7,6 +7,7 @@ const Gaia = (() => {
   const SVC = '00001100-d102-11e1-9b23-00025b00a5a5';
   const CMD = '00001101-d102-11e1-9b23-00025b00a5a5';
   const RSP = '00001102-d102-11e1-9b23-00025b00a5a5';
+  const DAT = '00001103-d102-11e1-9b23-00025b00a5a5';
   const ID = { bt: 0x0209, usb: 0x020A, maxVol: 0x0204 };
 
   let device = null, cmd = null, rsp = null;
@@ -107,6 +108,9 @@ const Gaia = (() => {
     }
     cmd = await step('コマンド特性取得', () => svc.getCharacteristic(CMD));
     rsp = await step('応答特性取得', () => svc.getCharacteristic(RSP));
+    // Like the PC app: read the data characteristic first. On an encrypted characteristic this can make the
+    // OS start pairing (a ChromeOS pairing prompt may appear).
+    try { const dat = await svc.getCharacteristic(DAT); await dat.readValue(); } catch { /* optional */ }
     rsp.addEventListener('characteristicvaluechanged', onNotify);
     await step('通知の登録', () => rsp.startNotifications());
     connected = true; autoRetry = 0; writeMode = 'resp'; lastError = '';
