@@ -26,10 +26,30 @@ const Gaia = (() => {
   const fire = () => listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } });
   const setStatus = s => { status = s; fire(); };
 
+  // Some stacks reject write-with-response on the GAIA command characteristic: fall back to without-response.
+  let writeMode = 'resp';
+  async function rawWrite(data) {
+    if (!cmd) throw new Error('未接続');
+    if (writeMode === 'noresp') return cmd.writeValueWithoutResponse(data);
+    try { return await cmd.writeValueWithResponse(data); }
+    catch (e) {
+      if (!cmd.properties.writeWithoutResponse || /in progress/i.test(e.message)) throw e;
+      await cmd.writeValueWithoutResponse(data);
+      writeMode = 'noresp';
+    }
+  }
+  function props() {
+    const p = cmd && cmd.properties; if (!p) return '';
+    return ['read', 'write', 'writeWithoutResponse', 'notify', 'indicate', 'authenticatedSignedWrites'].filter(k => p[k]).join('/');
+  }
   function write(bytes) {
     // GATT allows one operation at a time; chain them.
-    queue = queue.then(() => cmd ? cmd.writeValueWithResponse(new Uint8Array(bytes)) : Promise.reject(new Error('未接続')))
-      .catch(e => { if (connected && !opening && !/in progress/i.test(e.message)) drop('切断: ' + e.message); });
+    queue = queue.then(() => rawWrite(new Uint8Array(bytes)))
+      .catch(e => {
+        if (!connected || opening || /in progress/i.test(e.message)) return;
+        lastError = '書き込みに失敗：' + e.message + '（コマンド特性: ' + (props() || '?') + '）。ChromeOSの設定でBTR15とペア設定し直すと通るかも';
+        drop('書き込みに失敗');
+      });
     return queue;
   }
 
@@ -89,7 +109,7 @@ const Gaia = (() => {
     rsp = await step('応答特性取得', () => svc.getCharacteristic(RSP));
     rsp.addEventListener('characteristicvaluechanged', onNotify);
     await step('通知の登録', () => rsp.startNotifications());
-    connected = true; autoRetry = 0;
+    connected = true; autoRetry = 0; writeMode = 'resp'; lastError = '';
     setStatus('BLE接続');
     [ID.maxVol, ID.bt, ID.usb].forEach(get);
     startPoll();
