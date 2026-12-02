@@ -150,10 +150,15 @@ const Gaia = (() => {
       fire(); return 'noapi';
     }
     if (opening || connected) return 'ok';
-    const list = await navigator.bluetooth.getDevices().catch(() => []);
-    const remembered = localStorage.getItem('pd.btId');
-    const dev = list.find(d => d.id === remembered) || list.find(d => /fiio|btr15/i.test(d.name || ''));
-    if (!dev) return 'none';
+    let list;
+    try { list = await navigator.bluetooth.getDevices(); }
+    catch (e) { autoHint = '自動接続：覚えた機器を読めなかった（' + e.message + '）'; fire(); return 'failed'; }
+    let remembered = ''; try { remembered = localStorage.getItem('pd.btId') || ''; } catch { /* ignore */ }
+    const dev = list.find(d => d.id === remembered) || list.find(d => /fiio|btr/i.test(d.name || ''));
+    if (!dev) {
+      autoHint = '自動接続：覚えているBTR15がまだないよ（Chromeが覚えている機器: ' + (list.map(d => d.name || '名前なし').join(', ') || 'なし') + '）。一度「接続」で選んでから開き直してね';
+      fire(); return 'none';
+    }
     setStatus('自動接続中…');
     try { await open(dev); return 'ok'; }
     catch (e) {
@@ -166,10 +171,11 @@ const Gaia = (() => {
           const onAdv = () => { ac.abort(); dev.removeEventListener('advertisementreceived', onAdv); open(dev).catch(() => drop('未接続')); };
           dev.addEventListener('advertisementreceived', onAdv);
           await dev.watchAdvertisements({ signal: ac.signal });
-          setTimeout(() => { if (!connected && !opening) { ac.abort(); dev.removeEventListener('advertisementreceived', onAdv); drop('未接続'); } }, 60000);
+          setTimeout(() => { if (!connected && !opening) { ac.abort(); dev.removeEventListener('advertisementreceived', onAdv); autoHint = '自動接続：1分待ったけどBTR15が見つからなかった（' + e.message + '）'; drop('未接続'); } }, 60000);
           return 'failed';
         } catch { /* fall through */ }
       }
+      autoHint = '自動接続に失敗：' + e.message;
       drop('未接続');
       return 'failed';
     }
