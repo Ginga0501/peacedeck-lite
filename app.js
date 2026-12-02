@@ -39,9 +39,9 @@ const player = {
   state: null, at: 0, pollTimer: null, artUrl: '', busyUntil: 0,
 
   async poll() {
-    if (!Spotify.loggedIn()) return;
+    if (!SpotifyApi.loggedIn()) return;
     try {
-      const s = await Spotify.api('/me/player', { query: { additional_types: 'episode' } });
+      const s = await SpotifyApi.api('/me/player', { query: { additional_types: 'episode' } });
       if (Date.now() < this.busyUntil && s && this.state && s.is_playing !== this.state.is_playing) return; // wait for the command to land
       this.state = s; this.at = Date.now();
       this.render();
@@ -80,7 +80,7 @@ const player = {
         $('art').innerHTML = url ? `<img alt="" src="${url}">` : '<div class="art-empty">♪</div>';
       }
       document.title = item.name + ' · PeaceDeck Lite';
-    } else if (Spotify.loggedIn()) {
+    } else if (SpotifyApi.loggedIn()) {
       $('npTitle').textContent = '何も再生してないよ';
       $('npSub').textContent = 'ライブラリから選ぶか、Spotifyアプリで再生してね';
       if (this.artUrl) { this.artUrl = ''; $('art').innerHTML = '<div class="art-empty">♪</div>'; }
@@ -110,7 +110,7 @@ const player = {
   },
 
   async cmd(fn, optimistic) {
-    if (!Spotify.loggedIn()) { openSettings(); return; }
+    if (!SpotifyApi.loggedIn()) { openSettings(); return; }
     if (optimistic && this.state) { optimistic(this.state); this.at = Date.now(); this.render(); this.busyUntil = Date.now() + 1500; }
     try { await fn(); } catch (e) { fail(e); }
     setTimeout(() => this.poll(), 400);
@@ -119,25 +119,25 @@ const player = {
 
 $('playBtn').onclick = () => {
   const playing = player.state && player.state.is_playing;
-  player.cmd(() => Spotify.api('/me/player/' + (playing ? 'pause' : 'play'), { method: 'PUT' }),
+  player.cmd(() => SpotifyApi.api('/me/player/' + (playing ? 'pause' : 'play'), { method: 'PUT' }),
     s => { s.progress_ms = player.position(); s.is_playing = !playing; });
 };
-$('prevBtn').onclick = () => player.cmd(() => Spotify.api('/me/player/previous', { method: 'POST' }));
-$('nextBtn').onclick = () => player.cmd(() => Spotify.api('/me/player/next', { method: 'POST' }));
+$('prevBtn').onclick = () => player.cmd(() => SpotifyApi.api('/me/player/previous', { method: 'POST' }));
+$('nextBtn').onclick = () => player.cmd(() => SpotifyApi.api('/me/player/next', { method: 'POST' }));
 $('shufBtn').onclick = () => {
   const v = !(player.state && player.state.shuffle_state);
-  player.cmd(() => Spotify.api('/me/player/shuffle', { method: 'PUT', query: { state: v } }), s => { s.shuffle_state = v; });
+  player.cmd(() => SpotifyApi.api('/me/player/shuffle', { method: 'PUT', query: { state: v } }), s => { s.shuffle_state = v; });
 };
 $('repBtn').onclick = () => {
   const order = ['off', 'context', 'track'];
   const cur = player.state ? player.state.repeat_state : 'off';
   const next = order[(order.indexOf(cur) + 1) % 3];
-  player.cmd(() => Spotify.api('/me/player/repeat', { method: 'PUT', query: { state: next } }), s => { s.repeat_state = next; });
+  player.cmd(() => SpotifyApi.api('/me/player/repeat', { method: 'PUT', query: { state: next } }), s => { s.repeat_state = next; });
 };
 function seekTo(frac) {
   const s = player.state; if (!s || !s.item) return;
   const ms = Math.round(Math.max(0, Math.min(1, frac)) * s.item.duration_ms);
-  player.cmd(() => Spotify.api('/me/player/seek', { method: 'PUT', query: { position_ms: ms } }), st => { st.progress_ms = ms; });
+  player.cmd(() => SpotifyApi.api('/me/player/seek', { method: 'PUT', query: { position_ms: ms } }), st => { st.progress_ms = ms; });
 }
 $('seek').addEventListener('pointerdown', e => { const r = e.currentTarget.getBoundingClientRect(); seekTo((e.clientX - r.left) / r.width); });
 $('seek').addEventListener('keydown', e => {
@@ -160,8 +160,14 @@ document.addEventListener('keydown', e => {
 const devices = {
   list: [], activeId: null,
   async load() {
-    if (!Spotify.loggedIn()) return;
-    try { const j = await Spotify.api('/me/player/devices'); this.list = (j && j.devices) || []; this.render(); }
+    if (!SpotifyApi.loggedIn()) return;
+    try {
+      const j = await SpotifyApi.api('/me/player/devices'); this.list = (j && j.devices) || [];
+      // The in-app player can take a few seconds to show up in Spotify's list: add it ourselves meanwhile.
+      if (local.id && !this.list.some(d => d.id === local.id)) this.list.unshift({ id: local.id, name: local.name, type: 'Chromebook' });
+      this.list.sort((a, b) => (b.id === local.id) - (a.id === local.id));
+      this.render();
+    }
     catch (e) { console.warn('devices', e); }
   },
   markActive(id, vol) {
@@ -173,14 +179,16 @@ const devices = {
   volBusy: 0,
   render() {
     const ul = $('devices');
-    if (!this.list.length) { ul.innerHTML = '<li class="empty">再生先が見つからないよ。Spotifyアプリを開いてね</li>'; return; }
+    if (!this.list.length) { ul.innerHTML = '<li class="empty">再生先が見つからないよ。' + (local.note || 'Spotifyアプリを開いてね') + '</li>'; return; }
     ul.innerHTML = '';
     for (const d of this.list) {
       const li = document.createElement('li'), b = document.createElement('button');
       b.type = 'button'; b.className = d.id === this.activeId || d.is_active ? 'on' : '';
-      b.innerHTML = `<b></b><span>${d.type}</span>`; b.querySelector('b').textContent = d.name;
-      b.onclick = () => player.cmd(() => Spotify.api('/me/player', { method: 'PUT', body: { device_ids: [d.id], play: !!(player.state && player.state.is_playing) } }))
+      const mine = d.id === local.id;
+      b.innerHTML = `<b></b><span>${mine ? 'このChromebook' : d.type}</span>`; b.querySelector('b').textContent = d.name;
+      b.onclick = () => player.cmd(() => SpotifyApi.api('/me/player', { method: 'PUT', body: { device_ids: [d.id], play: !!(player.state && player.state.is_playing) } }))
         .then(() => setTimeout(() => this.load(), 800));
+      if (mine) b.addEventListener('click', () => local.activate());
       li.appendChild(b); ul.appendChild(li);
     }
   },
@@ -189,8 +197,48 @@ let spVolTimer;
 $('spVol').addEventListener('input', e => {
   setP(e.target); devices.volBusy = Date.now() + 2000;
   clearTimeout(spVolTimer);
-  spVolTimer = setTimeout(() => Spotify.api('/me/player/volume', { method: 'PUT', query: { volume_percent: e.target.value } }).catch(fail), 150);
+  spVolTimer = setTimeout(() => SpotifyApi.api('/me/player/volume', { method: 'PUT', query: { volume_percent: e.target.value } }).catch(fail), 150);
 });
+
+// =====================================================================
+// THIS CHROMEBOOK as a Spotify Connect device (Web Playback SDK, needs Premium)
+// =====================================================================
+const local = {
+  id: null, name: 'PeaceDeck Lite (Chromebook)', sdk: null, note: '', started: false,
+  start() {
+    if (this.started || !SpotifyApi.loggedIn()) return;
+    if (SpotifyApi.canStream() === false) {
+      this.note = '設定 → ログアウト → ログインし直すと、このChromebookも再生先に出るよ';
+      toast('このChromebookで再生するには、一度ログインし直してね（設定から）');
+      return;
+    }
+    this.started = true;
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      const p = new Spotify_Player();
+      this.sdk = p;
+      p.addListener('ready', ({ device_id }) => { this.id = device_id; this.note = ''; devices.load(); });
+      p.addListener('not_ready', () => { this.id = null; devices.load(); });
+      p.addListener('player_state_changed', () => setTimeout(() => player.poll(), 300));
+      p.addListener('authentication_error', ({ message }) => { this.note = 'ログインし直してね'; toast('このChromebookの再生：認証エラー（' + message + '）'); });
+      p.addListener('account_error', () => { this.note = 'Chromebookでの再生はSpotify Premiumが必要'; toast(this.note); });
+      p.addListener('initialization_error', ({ message }) => { this.note = 'このブラウザでは再生できないみたい'; toast(this.note + '（' + message + '）'); });
+      p.addListener('playback_error', ({ message }) => console.warn('playback_error', message));
+      p.connect();
+    };
+    const Spotify_Player = function () {
+      return new window.Spotify.Player({
+        name: local.name, volume: 1,
+        getOAuthToken: cb => SpotifyApi.token().then(cb).catch(fail),
+      });
+    };
+    const sc = document.createElement('script');
+    sc.src = 'https://sdk.scdn.co/spotify-player.js';
+    sc.onerror = () => { this.started = false; this.note = '再生用の部品を読み込めなかった'; };
+    document.head.appendChild(sc);
+  },
+  // Chrome blocks audio until the page has had a click: call this from the click that starts playback.
+  activate() { try { this.sdk && this.sdk.activateElement && this.sdk.activateElement(); } catch { /* ignore */ } },
+};
 
 // =====================================================================
 // LIBRARY
@@ -200,25 +248,25 @@ const tiles = {
 
   async load(force) {
     const tab = this.tab, box = $('tiles');
-    if (!Spotify.loggedIn()) { box.innerHTML = '<p class="empty">Spotifyにログインするとライブラリが出るよ</p>'; return; }
+    if (!SpotifyApi.loggedIn()) { box.innerHTML = '<p class="empty">Spotifyにログインするとライブラリが出るよ</p>'; return; }
     if (!force && this.cache[tab] && Date.now() - this.loadedAt[tab] < 5 * 60 * 1000) { this.render(); return; }
     if (!this.cache[tab]) box.innerHTML = '<p class="empty">読み込み中…</p>';
     try {
       let items = [];
       if (tab === 'playlists') {
         for (let url = '/me/playlists?limit=50'; url && items.length < 200;) {
-          const j = await Spotify.api(url); items.push(...j.items.filter(Boolean).map(p => ({
+          const j = await SpotifyApi.api(url); items.push(...j.items.filter(Boolean).map(p => ({
             uri: p.uri, name: p.name, meta: (p.tracks ? p.tracks.total + '曲' : '') + (p.owner ? ' · ' + p.owner.display_name : ''), images: p.images,
           }))); url = j.next;
         }
       } else if (tab === 'albums') {
         for (let url = '/me/albums?limit=50'; url && items.length < 200;) {
-          const j = await Spotify.api(url); items.push(...j.items.map(({ album: a }) => ({
+          const j = await SpotifyApi.api(url); items.push(...j.items.map(({ album: a }) => ({
             uri: a.uri, name: a.name, meta: a.artists.map(x => x.name).join(', '), images: a.images,
           }))); url = j.next;
         }
       } else {
-        const j = await Spotify.api('/me/player/recently-played', { query: { limit: 50 } });
+        const j = await SpotifyApi.api('/me/player/recently-played', { query: { limit: 50 } });
         const seen = new Set();
         for (const { track: t } of j.items) {
           if (!t || seen.has(t.uri)) continue; seen.add(t.uri);
@@ -250,8 +298,9 @@ const tiles = {
 
   play(it) {
     const body = it.track ? { uris: [it.uri] } : { context_uri: it.uri };
-    const deviceId = player.state && player.state.device ? null : (devices.list[0] && devices.list[0].id);
-    player.cmd(() => Spotify.api('/me/player/play', { method: 'PUT', body, query: deviceId ? { device_id: deviceId } : null }));
+    const deviceId = player.state && player.state.device ? null : (local.id || (devices.list[0] && devices.list[0].id));
+    if (deviceId === local.id) local.activate();
+    player.cmd(() => SpotifyApi.api('/me/player/play', { method: 'PUT', body, query: deviceId ? { device_id: deviceId } : null }));
   },
 
   markPlaying(uri) {
@@ -336,26 +385,26 @@ document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { amp.ta
 // SETTINGS + AUTH
 // =====================================================================
 function openSettings() {
-  $('clientIdInput').value = Spotify.clientId();
-  $('redirectUri').textContent = Spotify.redirectUri();
+  $('clientIdInput').value = SpotifyApi.clientId();
+  $('redirectUri').textContent = SpotifyApi.redirectUri();
   $('themeSel').value = pref.get('theme', 'auto');
   renderAuth();
   $('settings').showModal();
 }
 function renderAuth() {
-  $('authState').textContent = Spotify.loggedIn() ? 'ログイン中' + (userName ? '：' + userName : '') : 'まだログインしてないよ';
-  $('logoutBtn').disabled = !Spotify.loggedIn();
+  $('authState').textContent = SpotifyApi.loggedIn() ? 'ログイン中' + (userName ? '：' + userName : '') : 'まだログインしてないよ';
+  $('logoutBtn').disabled = !SpotifyApi.loggedIn();
 }
 $('settingsBtn').onclick = openSettings;
 $('themeSel').onchange = e => { pref.set('theme', e.target.value); applyTheme(); };
-$('clientIdInput').onchange = e => Spotify.setClientId(e.target.value);
-$('redirectUri').onclick = () => navigator.clipboard && navigator.clipboard.writeText(Spotify.redirectUri()).then(() => toast('コピーしたよ'));
-$('loginBtn').onclick = () => { Spotify.setClientId($('clientIdInput').value); Spotify.login().catch(fail); };
-$('logoutBtn').onclick = () => { Spotify.logout(); userName = ''; $('userName').textContent = ''; renderAuth(); player.state = null; player.render(); tiles.cache = {}; tiles.load(); };
+$('clientIdInput').onchange = e => SpotifyApi.setClientId(e.target.value);
+$('redirectUri').onclick = () => navigator.clipboard && navigator.clipboard.writeText(SpotifyApi.redirectUri()).then(() => toast('コピーしたよ'));
+$('loginBtn').onclick = () => { SpotifyApi.setClientId($('clientIdInput').value); SpotifyApi.login().catch(fail); };
+$('logoutBtn').onclick = () => { SpotifyApi.logout(); userName = ''; $('userName').textContent = ''; renderAuth(); player.state = null; player.render(); tiles.cache = {}; tiles.load(); };
 
 let userName = '';
 async function loadUser() {
-  try { const me = await Spotify.api('/me'); userName = me.display_name || me.id; $('userName').textContent = userName; }
+  try { const me = await SpotifyApi.api('/me'); userName = me.display_name || me.id; $('userName').textContent = userName; }
   catch (e) { console.warn('me', e); }
 }
 
@@ -374,10 +423,10 @@ setInterval(() => { if (document.visibilityState === 'visible') devices.load(); 
 
 (async function boot() {
   amp.render();
-  try { if (await Spotify.handleRedirect()) toast('Spotifyにログインしたよ！'); }
+  try { if (await SpotifyApi.handleRedirect()) toast('Spotifyにログインしたよ！'); }
   catch (e) { fail(e); }
-  if (Spotify.loggedIn()) {
-    loadUser(); player.start(); devices.load(); tiles.load();
+  if (SpotifyApi.loggedIn()) {
+    loadUser(); player.start(); devices.load(); tiles.load(); local.start();
   } else {
     player.render();
     $('npTitle').textContent = 'Spotifyにログインしてね';

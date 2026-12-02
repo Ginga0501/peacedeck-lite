@@ -2,9 +2,9 @@
 // Auth: Authorization Code + PKCE, redirecting back to this page. Tokens live in localStorage on this Chromebook only.
 'use strict';
 
-const Spotify = (() => {
-  const SCOPES = 'playlist-read-private user-library-read user-read-recently-played user-read-playback-state user-modify-playback-state';
-  const K = { client: 'pd.clientId', refresh: 'pd.refresh', access: 'pd.access', until: 'pd.until', verifier: 'pd.verifier', state: 'pd.state' };
+const SpotifyApi = (() => {
+  const SCOPES = 'playlist-read-private user-library-read user-read-recently-played user-read-playback-state user-modify-playback-state streaming user-read-email user-read-private';
+  const K = { client: 'pd.clientId', refresh: 'pd.refresh', access: 'pd.access', until: 'pd.until', scope: 'pd.scope', verifier: 'pd.verifier', state: 'pd.state' };
 
   const store = {
     get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
@@ -35,7 +35,7 @@ const Spotify = (() => {
     location.assign('https://accounts.spotify.com/authorize?' + q);
   }
 
-  function logout() { [K.refresh, K.access, K.until].forEach(k => store.set(k, '')); }
+  function logout() { [K.refresh, K.access, K.until, K.scope].forEach(k => store.set(k, '')); }
 
   async function tokenRequest(body) {
     const r = await fetch('https://accounts.spotify.com/api/token', {
@@ -50,6 +50,7 @@ const Spotify = (() => {
     store.set(K.access, j.access_token);
     store.set(K.until, String(Date.now() + (j.expires_in - 60) * 1000));
     if (j.refresh_token) store.set(K.refresh, j.refresh_token);
+    if (j.scope) store.set(K.scope, j.scope);
     return j.access_token;
   }
 
@@ -98,7 +99,9 @@ const Spotify = (() => {
   }
 
   return {
-    redirectUri, clientId, loggedIn, login, logout, handleRedirect, api,
+    redirectUri, clientId, loggedIn, login, logout, handleRedirect, api, token,
+    // Logins from before the in-app player lack the "streaming" scope; null = not known yet.
+    canStream() { const sc = store.get(K.scope); return sc ? sc.split(' ').includes('streaming') : null; },
     setClientId(v) { store.set(K.client, (v || '').trim()); },
   };
 })();
