@@ -19,6 +19,9 @@ const Gaia = (() => {
   let autoRetry = 0;
   let lastError = '';
 
+  // Services we ask permission for, so a failed lookup can say what the device does expose.
+  const DIAG = [0x180a, 0x180f, 0x1844, 0x184e, 0xfe2c, 0xfe03, 0xfd90];
+  const short = u => /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/.test(u) ? '0x' + u.slice(4, 8) : u.slice(0, 8) + '…';
   const supported = () => !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
   const fire = () => listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } });
   const setStatus = s => { status = s; fire(); };
@@ -52,8 +55,21 @@ const Gaia = (() => {
       try { return await p(); }
       catch (e) { const err = new Error(label + 'で失敗：' + (e.name ? e.name + ' ' : '') + e.message); err.step = label; err.cause = e; throw err; }
     };
-    const server = await step('BLE接続', () => device.gatt.connect());
-    const svc = await step('GAIAサービス取得', () => server.getPrimaryService(SVC));
+    let server = await step('BLE接続', () => device.gatt.connect());
+    let svc;
+    try { svc = await server.getPrimaryService(SVC); }
+    catch (e) {
+      // ChromeOS sometimes serves a stale/partial service list right after connecting: reconnect once and retry.
+      setStatus('GAIAを探し直し中…');
+      try { device.gatt.disconnect(); } catch { /* ignore */ }
+      await new Promise(r => setTimeout(r, 1200));
+      server = await step('BLE再接続', () => device.gatt.connect());
+      try { svc = await server.getPrimaryService(SVC); }
+      catch (e2) {
+        const seen = await server.getPrimaryServices().then(l => l.map(x => short(x.uuid)).join(', ')).catch(() => '');
+        throw new Error('GAIAが見つからない（「' + (device.name || '名前なし') + '」で見えた窓口: ' + (seen || 'なし') + '）');
+      }
+    }
     cmd = await step('コマンド特性取得', () => svc.getCharacteristic(CMD));
     rsp = await step('応答特性取得', () => svc.getCharacteristic(RSP));
     rsp.addEventListener('characteristicvaluechanged', onNotify);
@@ -71,8 +87,8 @@ const Gaia = (() => {
     if (navigator.bluetooth.getAvailability && !(await navigator.bluetooth.getAvailability()))
       throw new Error('Bluetoothがオフか、使えない状態みたい');
     const dev = await navigator.bluetooth.requestDevice(all
-      ? { acceptAllDevices: true, optionalServices: [SVC] }
-      : { filters: [{ namePrefix: 'FiiO' }, { namePrefix: 'FIIO' }, { namePrefix: 'Fiio' }, { namePrefix: 'BTR' }, { services: [SVC] }], optionalServices: [SVC] });
+      ? { acceptAllDevices: true, optionalServices: [SVC, ...DIAG] }
+      : { filters: [{ namePrefix: 'FiiO' }, { namePrefix: 'FIIO' }, { namePrefix: 'Fiio' }, { namePrefix: 'BTR' }, { services: [SVC] }], optionalServices: [SVC, ...DIAG] });
     lastError = '';
     try { await open(dev); }
     catch (e) { lastError = e.message; drop('つながらなかった'); try { dev.gatt.disconnect(); } catch { /* ignore */ } throw e; }
