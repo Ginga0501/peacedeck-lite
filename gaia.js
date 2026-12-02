@@ -29,7 +29,7 @@ const Gaia = (() => {
   function write(bytes) {
     // GATT allows one operation at a time; chain them.
     queue = queue.then(() => cmd ? cmd.writeValueWithResponse(new Uint8Array(bytes)) : Promise.reject(new Error('未接続')))
-      .catch(e => { if (connected) drop('切断: ' + e.message); });
+      .catch(e => { if (connected && !opening && !/in progress/i.test(e.message)) drop('切断: ' + e.message); });
     return queue;
   }
 
@@ -44,9 +44,24 @@ const Gaia = (() => {
     if (vals.get(id) !== b[6]) { vals.set(id, b[6]); fire(); }
   }
 
-  function onDisconnected() { if (connected) drop('切断されたよ'); scheduleReconnect(); }
+  // Ignore disconnect events we cause ourselves while opening; auto-reconnect only a link that had fully worked.
+  function onDisconnected() {
+    if (opening) return;
+    const was = connected;
+    if (was) drop('切断されたよ');
+    if (was || autoRetry > 0) scheduleReconnect();
+  }
 
-  async function open(dev) {
+  // Only one open at a time: a second call (button + auto-reconnect) shares the one in flight.
+  let opening = null;
+  function open(dev) {
+    if (opening) return opening;
+    opening = openRaw(dev).finally(() => { opening = null; });
+    return opening;
+  }
+
+  async function openRaw(dev) {
+    if (connected && device === dev) return;
     device = dev;
     device.removeEventListener('gattserverdisconnected', onDisconnected);
     device.addEventListener('gattserverdisconnected', onDisconnected);
@@ -91,7 +106,13 @@ const Gaia = (() => {
       : { filters: [{ namePrefix: 'FiiO' }, { namePrefix: 'FIIO' }, { namePrefix: 'Fiio' }, { namePrefix: 'BTR' }, { services: [SVC] }], optionalServices: [SVC, ...DIAG] });
     lastError = '';
     try { await open(dev); }
-    catch (e) { lastError = e.message; drop('つながらなかった'); try { dev.gatt.disconnect(); } catch { /* ignore */ } throw e; }
+    catch (e) {
+      lastError = e.message; autoRetry = 0;
+      if (device === dev) device = null;          // don't auto-retry a device that never worked
+      drop('つながらなかった');
+      try { dev.gatt.disconnect(); } catch { /* ignore */ }
+      throw e;
+    }
   }
 
   // Reconnect to a device picked earlier without the picker (Chrome's getDevices, needs permission persistence).
@@ -100,13 +121,15 @@ const Gaia = (() => {
     const list = await navigator.bluetooth.getDevices().catch(() => []);
     const dev = list.find(d => /fiio|btr15/i.test(d.name || ''));
     if (!dev) return false;
-    try { await open(dev); return true; } catch (e) { drop('自動接続に失敗: ' + e.message); return false; }
+    if (opening || connected) return true;
+    try { await open(dev); return true; }
+    catch (e) { device = null; drop('未接続'); try { dev.gatt.disconnect(); } catch { /* ignore */ } return false; }
   }
 
   function scheduleReconnect() {
     if (!device || autoRetry > 5) return;
     const wait = Math.min(60, 3 * 2 ** autoRetry++) * 1000;
-    setTimeout(() => { if (!connected && device) open(device).catch(e => { drop('再接続に失敗: ' + e.message); scheduleReconnect(); }); }, wait);
+    setTimeout(() => { if (!connected && !opening && device) open(device).catch(e => { drop('再接続に失敗: ' + e.message); scheduleReconnect(); }); }, wait);
   }
 
   function drop(why) {
