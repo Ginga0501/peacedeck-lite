@@ -113,7 +113,8 @@ const Gaia = (() => {
     try { const dat = await svc.getCharacteristic(DAT); await dat.readValue(); } catch { /* optional */ }
     rsp.addEventListener('characteristicvaluechanged', onNotify);
     await step('通知の登録', () => rsp.startNotifications());
-    connected = true; autoRetry = 0; writeMode = 'resp'; lastError = '';
+    connected = true; autoRetry = 0; writeMode = 'resp'; lastError = ''; autoHint = '';
+    try { localStorage.setItem('pd.btId', device.id); } catch { /* ignore */ }
     setStatus('BLE接続');
     [ID.maxVol, ID.bt, ID.usb].forEach(get);
     startPoll();
@@ -139,15 +140,39 @@ const Gaia = (() => {
     }
   }
 
-  // Reconnect to a device picked earlier without the picker (Chrome's getDevices, needs permission persistence).
+  // Reconnect on app start to the BTR15 picked earlier, without the picker. Needs Chrome's getDevices()
+  // (persistent Web Bluetooth permissions). Returns 'ok' | 'none' (nothing remembered) | 'noapi' | 'failed'.
+  let autoHint = '';
   async function reconnectKnown() {
-    if (!supported() || !navigator.bluetooth.getDevices) return false;
+    if (!supported()) return 'noapi';
+    if (!navigator.bluetooth.getDevices) {
+      autoHint = '開いたときに自動でつなぐには、Chromeで chrome://flags/#enable-web-bluetooth-new-permissions-backend を「Enabled」にして再起動してね';
+      fire(); return 'noapi';
+    }
+    if (opening || connected) return 'ok';
     const list = await navigator.bluetooth.getDevices().catch(() => []);
-    const dev = list.find(d => /fiio|btr15/i.test(d.name || ''));
-    if (!dev) return false;
-    if (opening || connected) return true;
-    try { await open(dev); return true; }
-    catch (e) { device = null; drop('未接続'); try { dev.gatt.disconnect(); } catch { /* ignore */ } return false; }
+    const remembered = localStorage.getItem('pd.btId');
+    const dev = list.find(d => d.id === remembered) || list.find(d => /fiio|btr15/i.test(d.name || ''));
+    if (!dev) return 'none';
+    setStatus('自動接続中…');
+    try { await open(dev); return 'ok'; }
+    catch (e) {
+      try { dev.gatt.disconnect(); } catch { /* ignore */ }
+      // Not in range / asleep yet: wait for it to advertise, then connect (up to 60 s).
+      if (dev.watchAdvertisements) {
+        try {
+          const ac = new AbortController();
+          setStatus('BTR15を待ってるよ…');
+          const onAdv = () => { ac.abort(); dev.removeEventListener('advertisementreceived', onAdv); open(dev).catch(() => drop('未接続')); };
+          dev.addEventListener('advertisementreceived', onAdv);
+          await dev.watchAdvertisements({ signal: ac.signal });
+          setTimeout(() => { if (!connected && !opening) { ac.abort(); dev.removeEventListener('advertisementreceived', onAdv); drop('未接続'); } }, 60000);
+          return 'failed';
+        } catch { /* fall through */ }
+      }
+      drop('未接続');
+      return 'failed';
+    }
   }
 
   function scheduleReconnect() {
@@ -195,6 +220,7 @@ const Gaia = (() => {
     get connected() { return connected; }, get status() { return status; },
     get name() { return device ? device.name : ''; },
     get lastError() { return lastError; },
+    get autoHint() { return autoHint; },
     onChange(f) { listeners.add(f); },
   };
 })();

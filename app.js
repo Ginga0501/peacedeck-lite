@@ -346,6 +346,7 @@ const amp = {
     document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
     const note = $('ampNote');
     if (Gaia.lastError && !on) { note.textContent = '接続エラー：' + Gaia.lastError; note.classList.add('warn'); }
+    else if (Gaia.autoHint && !on) { note.textContent = Gaia.autoHint; note.classList.add('warn'); }
     else { note.textContent = defaultAmpNote; note.classList.remove('warn'); }
     $('volScanAll').hidden = on;
     if (!Gaia.supported()) { note.textContent = 'このブラウザはWeb Bluetoothに対応してないよ。ChromebookのChromeで開いてね'; note.classList.add('warn'); $('volConnect').disabled = true; }
@@ -416,7 +417,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 
 // ---------- lifecycle: nothing polls while hidden ----------
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { player.start(); tiles.load(); devices.load(); }
+  if (document.visibilityState === 'visible') { player.start(); tiles.load(); devices.load(); if (!Gaia.connected) Gaia.reconnectKnown(); }
   else player.stop();
 });
 setInterval(() => { if (document.visibilityState === 'visible') devices.load(); }, 15000);
