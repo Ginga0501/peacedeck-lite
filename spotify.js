@@ -24,6 +24,7 @@ const SpotifyApi = (() => {
 
   async function login() {
     if (!clientId()) throw new Error('設定でSpotifyのクライアントIDを入れてね');
+    if (!/^[0-9a-f]{32}$/i.test(clientId())) throw new Error('クライアントIDは32文字の英数字だよ。Spotify for Developers のアプリの「Client ID」を貼ってね');
     const verifier = randomString(64);
     const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
     const state = randomString(16);

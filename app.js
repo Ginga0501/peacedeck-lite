@@ -345,7 +345,7 @@ const amp = {
     $('presetHp').querySelector('span').textContent = this.presets.hp;
     $('presetIem').classList.toggle('lit', on && v === Math.min(lim, this.presets.iem));
     $('presetHp').classList.toggle('lit', on && v === Math.min(lim, this.presets.hp));
-    document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
+    document.querySelectorAll('.seg button[data-target]').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
     const note = $('ampNote');
     if (Gaia.lastError && !on) { note.textContent = '接続エラー：' + Gaia.lastError; note.classList.add('warn'); }
     else if (Gaia.autoHint && !on) { note.textContent = Gaia.autoHint; note.classList.add('warn'); }
@@ -383,7 +383,7 @@ for (const [btnId, key, prefKey] of [['presetIem', 'iem', 'volIem'], ['presetHp'
   b.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') lp = setTimeout(() => { b.longPressed = true; register(); }, 600); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => b.addEventListener(t, () => clearTimeout(lp)));
 }
-document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { amp.target = b.dataset.target; pref.set('volTarget', amp.target); amp.render(); });
+document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = () => { amp.target = b.dataset.target; pref.set('volTarget', amp.target); pref.set('volTargetManual', '1'); amp.render(); homeVol.render(); });
 
 // =====================================================================
 // HOME: volume pair, pinned playlists, sheets
@@ -544,12 +544,138 @@ const deck = {
 function pickImg(images) { return images && images.length ? (images.find(i => i.width && i.width <= 300) || images[0]).url : ''; }
 
 const sheets = {
-  open(id) { this.close(); $(id).hidden = false; if (id === 'libSheet') tiles.load(); if (id === 'devSheet') devices.load(); },
+  open(id) { this.close(); $(id).hidden = false; if (id === 'libSheet') tiles.load(); if (id === 'devSheet') devices.load(); if (id === 'eqSheet') eqUi.open(); },
   close() { document.querySelectorAll('.sheet-pane').forEach(p => { p.hidden = true; }); },
 };
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => sheets.close());
 $('libOpen').onclick = () => sheets.open('libSheet');
 $('npDevice').onclick = () => sheets.open('devSheet');
+
+// =====================================================================
+// EQ + HALL (PeaceDeck Engine in the Chromebook's Linux)
+// =====================================================================
+const eqUi = {
+  timer: null, busy: 0,
+  async open() { this.render(); await Engine.refresh(); this.render(); clearInterval(this.timer); this.timer = setInterval(() => this.tick(), 3000); },
+  async tick() {
+    if ($('eqSheet').hidden || document.visibilityState !== 'visible') { clearInterval(this.timer); this.timer = null; return; }
+    if (Date.now() < this.busy) return;
+    const wasIn = Engine.state && Engine.state.chain.logged_in;
+    await Engine.refresh(); this.render();
+    if (!wasIn && Engine.state && Engine.state.chain.logged_in) { toast('Linux側のSpotifyにログインしたよ！'); setTimeout(() => devices.load(), 2000); }
+  },
+  device() { const n = Engine.state && Engine.state.device_name; return n ? devices.list.find(d => d.name === n) : null; },
+  chip() {
+    $('eqChip').classList.toggle('on', Engine.online);
+    if (!Engine.online) return;
+    pref.set('engine', '1');
+    // The Linux side can see whether the BTR15 is plugged in as a USB DAC: then the volume that matters is its USB volume.
+    const usb = !!Engine.state.btr15_usb;
+    if (pref.get('volTargetManual', '') !== '1' && amp.target !== (usb ? 'usb' : 'bt')) {
+      amp.target = usb ? 'usb' : 'bt'; pref.set('volTarget', amp.target); amp.render(); homeVol.render();
+    }
+  },
+  // Only look for the engine on its own once it has been found before: the first look can make Chrome ask
+  // about local network access, which should only happen when you open EQ yourself.
+  probe() { if (pref.get('engine', '') === '1') Engine.refresh().then(() => this.chip()); },
+  render() {
+    this.chip();
+    const st = Engine.state;
+    $('eqOff').hidden = !!st; $('eqOn').hidden = !st;
+    if (!st) { $('eqSrc').textContent = 'Linux · みつからない'; return; }
+    const ch = st.chain;
+    $('eqSrc').textContent = 'Linux · ' + (ch.camilladsp && ch.librespot ? (ch.logged_in ? '準備OK' : 'ログイン待ち') : '起動中…');
+    $('eqLogin').hidden = !ch.login_url;
+    // where Spotify is playing right now
+    const mine = this.device(), active = devices.list.find(d => d.id === devices.activeId || d.is_active);
+    const here = mine && active && mine.id === active.id;
+    $('eqRoute').textContent = here ? '「' + st.device_name + '」で再生中。EQ・ホールが効いてるよ'
+      : '再生先が「' + st.device_name + '」のときだけ効くよ' + (active ? '（今は ' + active.name + '）' : '');
+    $('eqHere').hidden = !!here;
+    // EQ
+    const eq = st.eq;
+    $('eqToggle').textContent = eq.enabled ? 'ON' : 'OFF'; $('eqToggle').classList.toggle('on', eq.enabled);
+    $('eqPre').textContent = 'PREAMP ' + (st.dsp.preamp || 0).toFixed(1) + ' dB';
+    const pr = $('eqPresets');
+    if (pr.childElementCount !== st.eq_presets.length) {
+      pr.innerHTML = '';
+      for (const p of st.eq_presets) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'tab'; b.dataset.id = p.id; b.textContent = p.name;
+        b.onclick = () => this.send(() => Engine.eq({ preset: p.id, enabled: true })); pr.appendChild(b);
+      }
+    }
+    pr.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.id === eq.preset));
+    const box = $('eqBands');
+    if (box.childElementCount !== eq.freqs.length) {
+      box.innerHTML = '';
+      eq.freqs.forEach((f, i) => {
+        const col = document.createElement('label'); col.className = 'band';
+        col.innerHTML = '<b></b><input type="range" min="-12" max="12" step="0.5"><span></span>';
+        col.querySelector('span').textContent = f >= 1000 ? (f / 1000) + 'k' : f;
+        const r = col.querySelector('input'); r.setAttribute('aria-label', (f >= 1000 ? f / 1000 + 'kHz' : f + 'Hz'));
+        let t;
+        r.addEventListener('input', () => {
+          this.busy = Date.now() + 1500; this.paintBand(col, +r.value);
+          clearTimeout(t); t = setTimeout(() => this.send(() => Engine.eq({ band: i, gain: +r.value })), 120);
+        });
+        r.addEventListener('dblclick', () => { r.value = 0; r.dispatchEvent(new Event('input')); });
+        box.appendChild(col);
+      });
+    }
+    [...box.children].forEach((col, i) => {
+      const r = col.querySelector('input');
+      if (document.activeElement !== r || Date.now() > this.busy) r.value = eq.gains[i];
+      r.disabled = !eq.enabled; this.paintBand(col, +r.value);
+    });
+    // HALL
+    const h = st.hall;
+    $('hallToggle').textContent = h.enabled ? 'ON' : 'OFF'; $('hallToggle').classList.toggle('on', h.enabled);
+    const rooms = $('hallRooms');
+    if (rooms.dataset.sig !== st.rooms.map(r => r.id).join('|')) {
+      rooms.dataset.sig = st.rooms.map(r => r.id).join('|'); rooms.innerHTML = '';
+      for (const r of st.rooms) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'tab'; b.dataset.id = r.id; b.textContent = (r.custom ? '★ ' : '') + r.name;
+        b.onclick = () => this.send(() => Engine.hall({ room: r.id, enabled: true })); rooms.appendChild(b);
+      }
+    }
+    rooms.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', h.enabled && b.dataset.id === h.room));
+    const seats = $('hallSeats');
+    if (seats.childElementCount !== st.seats.length) {
+      seats.innerHTML = '';
+      for (const s of st.seats) {
+        const b = document.createElement('button'); b.type = 'button'; b.dataset.id = s.id; b.textContent = s.name; b.setAttribute('role', 'radio');
+        b.onclick = () => this.send(() => Engine.hall({ seat: s.id })); seats.appendChild(b);
+      }
+    }
+    seats.querySelectorAll('button').forEach(b => { const on = b.dataset.id === h.seat; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); b.disabled = !h.enabled; });
+    const err = ch.error || (!ch.have_librespot || !ch.have_camilladsp ? '部品が足りないみたい。install.sh をもう一度動かしてね' : '');
+    $('eqErr').hidden = !err; $('eqErr').textContent = err;
+  },
+  paintBand(col, v) {
+    const r = col.querySelector('input');
+    r.style.setProperty('--p', ((v + 12) / 24 * 100) + '%');
+    col.querySelector('b').textContent = (v > 0 ? '+' : '') + (Number.isInteger(v) ? v : v.toFixed(1));
+    col.classList.toggle('lit', v !== 0);
+  },
+  async send(fn) {
+    this.busy = Date.now() + 1500;
+    try { await fn(); } catch (e) { fail(new Error('Linux側に届かなかった…（' + e.message + '）')); await Engine.refresh(); }
+    this.busy = 0; this.render();
+  },
+};
+$('eqChip').onclick = () => sheets.open('eqSheet');
+$('eqRetry').onclick = () => eqUi.open().then(() => { if (!Engine.online) toast('まだ見つからないよ…'); });
+$('eqInstall').onclick = () => navigator.clipboard && navigator.clipboard.writeText($('eqInstall').textContent).then(() => toast('コピーしたよ'));
+$('eqToggle').onclick = () => eqUi.send(() => Engine.eq({ enabled: !Engine.state.eq.enabled }));
+$('hallToggle').onclick = () => eqUi.send(() => Engine.hall({ enabled: !Engine.state.hall.enabled }));
+$('eqLoginBtn').onclick = () => { const u = Engine.state && Engine.state.chain.login_url; if (u) window.open(u, '_blank', 'noopener'); };
+$('eqHere').onclick = async () => {
+  await devices.load();
+  const d = eqUi.device();
+  if (!d) { toast(Engine.state && Engine.state.chain.logged_in ? 'Spotifyの一覧にまだ出てないよ。少し待ってね' : '先にLinux側でSpotifyにログインしてね'); return; }
+  await player.cmd(() => SpotifyApi.api('/me/player', { method: 'PUT', body: { device_ids: [d.id], play: true } }));
+  setTimeout(() => { devices.load().then(() => eqUi.render()); }, 1200);
+};
 
 // =====================================================================
 // SETTINGS + AUTH
@@ -594,7 +720,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.se
 
 // ---------- lifecycle: nothing polls while hidden ----------
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { player.start(); tiles.load(); devices.load(); if (!Gaia.connected) Gaia.reconnectKnown(); }
+  if (document.visibilityState === 'visible') { player.start(); tiles.load(); devices.load(); if (!Gaia.connected) Gaia.reconnectKnown(); eqUi.probe(); }
   else player.stop();
 });
 setInterval(() => { if (document.visibilityState === 'visible') devices.load(); }, 15000);
@@ -611,4 +737,5 @@ setInterval(() => { if (document.visibilityState === 'visible') devices.load(); 
     $('npSub').textContent = '右上の 設定 から';
   }
   Gaia.reconnectKnown();
+  eqUi.probe();
 })();
