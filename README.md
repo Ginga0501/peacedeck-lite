@@ -17,11 +17,11 @@ Chromebook向けの軽量PeaceDeck（PWA）。Windows版PeaceDeckのうち、Chr
 トークンやクライアントIDはその端末のブラウザ（localStorage）にだけ保存されます。
 
 ## Linux版（EQ・ホール）
-Linuxで動く「PeaceDeck Engine」。ChromeOSを消して入れた普通のLinux（Ubuntu/Debian/Mint、Fedora、Arch、openSUSE）でも、ChromebookのLinux開発環境でも動きます。
+Linuxで動く「PeaceDeck Engine」。PipeWireに **「PeaceDeck EQ」という出力** を作って、本物の出力（BTR15やスピーカー）の手前に挟みます。だから、PeaceDeckのブラウザ再生・Spotifyアプリ・YouTube… **パソコンの音ぜんぶ** にEQとホールがかかります（Windows版のEqualizer APOと同じ考え方）。
 
 ```
-Spotify ─▶ librespot（再生先「PeaceDeck Linux」）─▶ CamillaDSP（ホール＋10バンドEQ）─▶ PipeWire/PulseAudio ─▶ BTR15
-                                  ▲ 操作は PeaceDeck Lite の「EQ」から（http://localhost:43830）
+アプリの音 ─▶ PeaceDeck EQ（ホール＋10バンドEQ、PipeWire filter-chain）─▶ BTR15 / スピーカー
+                 ▲ 操作は PeaceDeck Lite の「EQ」から（http://localhost:43830）
 ```
 
 ### 入れかた
@@ -31,14 +31,15 @@ Spotify ─▶ librespot（再生先「PeaceDeck Linux」）─▶ CamillaDSP（
 curl -fsSL https://ginga0501.github.io/peacedeck-lite/linux/install.sh | bash
 ```
 
-1. アプリ一覧の **PeaceDeck**（または `peacedeck open`）で開いて、右上の **EQ** → はじめてだけ「ログインする」（Linux側のSpotifyログイン。Premiumが必要）
-2. 「ここで鳴らす」で再生先を **PeaceDeck Linux** にする → EQとホールがかかる
-3. BTR15の本体音量は今まで通り Lite から（Web BluetoothなのでChrome / Chromium / Edge / Brave で開いてね）
+PipeWireで音を出しているLinux（Ubuntu 22.10以降、Debian 12以降、Fedora、Arch、openSUSE…）向けです。
 
+- アプリ一覧の **PeaceDeck**（または `peacedeck open`）で開いて、右上の **EQ** で調整
+- BTR15がつながっていればBTR15へ、なければいつもの出力へ自動で流します
 - 自分のIR（PC版のホールの .wav など）は `~/.config/peacedeck/ir/` に置くと、ホールの一覧に ★ 付きで出ます
-- 困ったら `peacedeck status` / `peacedeck log` / `peacedeck login` / `peacedeck restart`
-- エンジンはログインすると自動で動きます。ChromebookのLinux開発環境のときは、再起動後にターミナルを一度開くとLinuxが起きます
-- BTR15が一覧に出ないときは、Chromeの `chrome://flags/#enable-experimental-web-platform-features` を Enabled にすると出ることがあります
+- BTR15の本体音量はWeb Bluetooth（BLE）で読みます。USBでつないだままでもOK（最初に一度だけBluetoothでペアリング）。Braveなら `brave://flags/#brave-web-bluetooth-api` を Enabled に
+- 困ったら `peacedeck status` / `peacedeck log` / `peacedeck off`（EQを通さず元の出力に戻す）/ `peacedeck on`
 - 消すときは `peacedeck uninstall`
 
 中身：`linux/peacedeck-engine.py`（Python標準ライブラリだけ）、`linux/install.sh`、`linux/peacedeck`。設定は `~/.config/peacedeck/state.json`。
+
+> 1.0 は librespot（Linux側のSpotify Connect）＋CamillaDSPでしたが、2025年末からSpotifyが librespot に曲の鍵を渡さなくなり再生できないため、2.0 でこの方式に変えました。
