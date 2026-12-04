@@ -103,21 +103,17 @@
     <div class="sheet-pane" id="eqSheet" hidden>
       <div class="sheet-head"><span class="label">EQ · HALL</span><span class="dim" id="eqSrc">Linux · —</span><span class="spacer"></span><button class="icon-btn" data-close type="button" aria-label="閉じる">✕</button></div>
       <div id="eqOff">
-        <p class="note big">EQとホールは、Linuxで動く「PeaceDeck Engine」がかけるよ。まだ見つからないみたい。</p>
+        <p class="note big">EQとホールは、Linuxで動く「PeaceDeck Engine」がパソコンの音ぜんぶにかけるよ。まだ見つからないみたい。</p>
         <p class="note">Linuxのターミナルに、これを貼り付けてEnter：</p>
         <code class="copy" id="eqInstall">curl -fsSL https://ginga0501.github.io/peacedeck-lite/linux/install.sh | bash</code>
         <p class="note">入れたのに出ないときは、ターミナルで <code>peacedeck status</code> を見てね（ChromebookのLinux機能なら、ターミナルを一度開くとLinuxが起きるよ）。Chromeに「ローカルネットワークへのアクセス」を聞かれたら許可してね。</p>
         <div class="dlg-row" style="margin-top:12px"><button class="key" id="eqRetry" type="button">もう一回さがす</button></div>
       </div>
       <div id="eqOn" hidden>
-        <div class="eq-login" id="eqLogin" hidden>
-          <span class="jp">Linux側のSpotifyにログインがまだだよ</span>
-          <button class="key accent" id="eqLoginBtn" type="button">ログインする</button>
-        </div>
         <div class="eq-route">
-          <span class="jp" id="eqRoute">再生先が「PeaceDeck Linux」のときだけ効くよ</span>
+          <span class="jp" id="eqRoute">—</span>
           <span class="spacer"></span>
-          <button class="key" id="eqHere" type="button">ここで鳴らす</button>
+          <button class="key" id="eqHere" type="button">EQを通す</button>
         </div>
         <div class="eq-row">
           <span class="label">EQ</span><button class="mini toggle" id="eqToggle" type="button">ON</button>

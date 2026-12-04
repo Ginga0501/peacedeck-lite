@@ -560,11 +560,8 @@ const eqUi = {
   async tick() {
     if ($('eqSheet').hidden || document.visibilityState !== 'visible') { clearInterval(this.timer); this.timer = null; return; }
     if (Date.now() < this.busy) return;
-    const wasIn = Engine.state && Engine.state.chain.logged_in;
     await Engine.refresh(); this.render();
-    if (!wasIn && Engine.state && Engine.state.chain.logged_in) { toast('Linux側のSpotifyにログインしたよ！'); setTimeout(() => devices.load(), 2000); }
   },
-  device() { const n = Engine.state && Engine.state.device_name; return n ? devices.list.find(d => d.name === n) : null; },
   chip() {
     $('eqChip').classList.toggle('on', Engine.online);
     if (!Engine.online) return;
@@ -584,14 +581,12 @@ const eqUi = {
     $('eqOff').hidden = !!st; $('eqOn').hidden = !st;
     if (!st) { $('eqSrc').textContent = 'Linux · みつからない'; return; }
     const ch = st.chain;
-    $('eqSrc').textContent = 'Linux · ' + (ch.camilladsp && ch.librespot ? (ch.logged_in ? '準備OK' : 'ログイン待ち') : '起動中…');
-    $('eqLogin').hidden = !ch.login_url;
-    // where Spotify is playing right now
-    const mine = this.device(), active = devices.list.find(d => d.id === devices.activeId || d.is_active);
-    const here = mine && active && mine.id === active.id;
-    $('eqRoute').textContent = here ? '「' + st.device_name + '」で再生中。EQ・ホールが効いてるよ'
-      : '再生先が「' + st.device_name + '」のときだけ効くよ' + (active ? '（今は ' + active.name + '）' : '');
-    $('eqHere').hidden = !!here;
+    $('eqSrc').textContent = 'Linux · ' + (ch.running ? '準備OK' : '起動中…');
+    // Everything this computer plays goes through the "PeaceDeck EQ" output while it is the default one.
+    $('eqRoute').textContent = ch.routed
+      ? 'パソコンの音ぜんぶにかかってるよ → ' + (ch.output || '出力')
+      : '今はEQを通ってないよ（出力：' + (ch.output || '—') + '）';
+    $('eqHere').hidden = !!ch.routed || !ch.running;
     // EQ
     const eq = st.eq;
     $('eqToggle').textContent = eq.enabled ? 'ON' : 'OFF'; $('eqToggle').classList.toggle('on', eq.enabled);
@@ -648,7 +643,7 @@ const eqUi = {
       }
     }
     seats.querySelectorAll('button').forEach(b => { const on = b.dataset.id === h.seat; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); b.disabled = !h.enabled; });
-    const err = ch.error || (!ch.have_librespot || !ch.have_camilladsp ? '部品が足りないみたい。install.sh をもう一度動かしてね' : '');
+    const err = ch.error || (!ch.have_pipewire ? 'PipeWireの道具（pw-cli / wpctl）が見つからないよ。install.sh をもう一度動かしてね' : '');
     $('eqErr').hidden = !err; $('eqErr').textContent = err;
   },
   paintBand(col, v) {
@@ -668,14 +663,7 @@ $('eqRetry').onclick = () => eqUi.open().then(() => { if (!Engine.online) toast(
 $('eqInstall').onclick = () => navigator.clipboard && navigator.clipboard.writeText($('eqInstall').textContent).then(() => toast('コピーしたよ'));
 $('eqToggle').onclick = () => eqUi.send(() => Engine.eq({ enabled: !Engine.state.eq.enabled }));
 $('hallToggle').onclick = () => eqUi.send(() => Engine.hall({ enabled: !Engine.state.hall.enabled }));
-$('eqLoginBtn').onclick = () => { const u = Engine.state && Engine.state.chain.login_url; if (u) window.open(u, '_blank', 'noopener'); };
-$('eqHere').onclick = async () => {
-  await devices.load();
-  const d = eqUi.device();
-  if (!d) { toast(Engine.state && Engine.state.chain.logged_in ? 'Spotifyの一覧にまだ出てないよ。少し待ってね' : '先にLinux側でSpotifyにログインしてね'); return; }
-  await player.cmd(() => SpotifyApi.api('/me/player', { method: 'PUT', body: { device_ids: [d.id], play: true } }));
-  setTimeout(() => { devices.load().then(() => eqUi.render()); }, 1200);
-};
+$('eqHere').onclick = () => eqUi.send(() => Engine.route(true));
 
 // =====================================================================
 // SETTINGS + AUTH
