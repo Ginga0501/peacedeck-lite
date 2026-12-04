@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PeaceDeck Lite</title>
-<meta name="description" content="Chromebook向けの軽量PeaceDeck。Spotifyの再生操作とライブラリ、FiiO BTR15の本体音量。">
+<meta name="description" content="Chromebook向けの軽量PeaceDeck。Spotifyの再生操作とライブラリ、FiiO BTR15の本体音量。Linuxを入れるとEQとホールも。">
 <meta name="theme-color" content="#181816" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#F3F4F7" media="(prefers-color-scheme: light)">
 <link rel="manifest" href="manifest.webmanifest">
@@ -25,6 +25,7 @@
     <header class="side-head">
       <div class="brand"><span class="dot"></span>PEACEDECK</div>
       <div class="spacer"></div>
+      <button class="chip" id="eqChip" type="button" title="EQ・ホール（Linux）"><span class="led"></span><span>EQ</span></button>
       <button class="chip" id="btChip" type="button" title="BTR15の接続"><span class="led"></span><span id="btChipText">BTR15</span></button>
       <button class="icon-btn" id="installBtn" type="button" hidden title="インストール">⤓</button>
       <button class="icon-btn" id="settingsBtn" type="button" aria-label="設定" title="設定">
@@ -99,6 +100,40 @@
       <input type="range" id="spVol" min="0" max="100" value="0" disabled aria-label="Spotifyの音量">
     </div>
 
+    <div class="sheet-pane" id="eqSheet" hidden>
+      <div class="sheet-head"><span class="label">EQ · HALL</span><span class="dim" id="eqSrc">Linux · —</span><span class="spacer"></span><button class="icon-btn" data-close type="button" aria-label="閉じる">✕</button></div>
+      <div id="eqOff">
+        <p class="note big">EQとホールは、ChromebookのLinuxで動く「PeaceDeck Engine」がかけるよ。まだ見つからないみたい。</p>
+        <p class="note">Linuxのターミナルに、これを貼り付けてEnter：</p>
+        <code class="copy" id="eqInstall">curl -fsSL https://ginga0501.github.io/peacedeck-lite/linux/install.sh | bash</code>
+        <p class="note">入れたのに出ないときは、ターミナルを一度開く（Linuxが起きる）か <code>peacedeck status</code> を見てね。Chromeに「ローカルネットワークへのアクセス」を聞かれたら許可してね。</p>
+        <div class="dlg-row" style="margin-top:12px"><button class="key" id="eqRetry" type="button">もう一回さがす</button></div>
+      </div>
+      <div id="eqOn" hidden>
+        <div class="eq-login" id="eqLogin" hidden>
+          <span class="jp">Linux側のSpotifyにログインがまだだよ</span>
+          <button class="key accent" id="eqLoginBtn" type="button">ログインする</button>
+        </div>
+        <div class="eq-route">
+          <span class="jp" id="eqRoute">再生先が「PeaceDeck Linux」のときだけ効くよ</span>
+          <span class="spacer"></span>
+          <button class="key" id="eqHere" type="button">ここで鳴らす</button>
+        </div>
+        <div class="eq-row">
+          <span class="label">EQ</span><button class="mini toggle" id="eqToggle" type="button">ON</button>
+          <span class="spacer"></span><span class="dim" id="eqPre"></span>
+        </div>
+        <div class="presets" id="eqPresets"></div>
+        <div class="bands" id="eqBands"></div>
+        <div class="eq-row">
+          <span class="label">HALL</span><button class="mini toggle" id="hallToggle" type="button">OFF</button>
+        </div>
+        <div class="presets" id="hallRooms"></div>
+        <div class="seg" id="hallSeats" role="radiogroup" aria-label="席"></div>
+        <p class="note warn" id="eqErr" hidden></p>
+      </div>
+    </div>
+
     <div class="sheet-pane" id="devSheet" hidden>
       <div class="sheet-head"><span class="label">再生先（Spotify Connect）</span><span class="spacer"></span><button class="icon-btn" data-close type="button" aria-label="閉じる">✕</button></div>
       <ul class="devices" id="devices"><li class="empty">ログインすると再生先が出るよ</li></ul>
@@ -144,6 +179,7 @@
 
 <script src="spotify.js"></script>
 <script src="gaia.js"></script>
+<script src="engine.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

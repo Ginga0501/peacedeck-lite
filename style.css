@@ -178,6 +178,31 @@ dialog::backdrop { background: #0008; }
 .dlg code { font-size: 11px; color: var(--dim); }
 .dlg-row.end { justify-content: flex-end; }
 
+/* ---------- EQ + HALL sheet (Linux engine) ---------- */
+.chip#eqChip span:last-child { letter-spacing: .15em; }
+.note.big { font-size: 13px; color: var(--dim); line-height: 1.6; }
+.eq-login, .eq-route { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface2); font-size: 12px; color: var(--dim); }
+.eq-login { border-color: var(--accent-line); margin-bottom: 8px; }
+.eq-route .key { min-height: 28px; font-size: 12px; }
+.eq-row { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; }
+.mini.toggle { border: 1px solid var(--line-strong); border-radius: 3px; padding: 2px 8px; }
+.mini.toggle.on { border-color: var(--accent-line); background: var(--fill); }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.presets .tab { padding: 3px 11px; font-size: 12px; }
+.bands { display: grid; grid-template-columns: repeat(10, 1fr); gap: 2px; margin-top: 10px; height: 168px; }
+.band { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.band b { font-size: 10px; font-weight: 500; color: var(--faint); height: 14px; }
+.band.lit b { color: var(--accent-line); }
+.band span { font-size: 10px; color: var(--faint); }
+.bands input[type=range] { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 100%; flex: 1; margin: 0; }
+.bands input[type=range]::-webkit-slider-runnable-track { width: 6px; height: auto;
+  background: linear-gradient(to top, var(--track) 0, var(--track) calc(min(var(--p, 50%), 50%)), var(--accent) calc(min(var(--p, 50%), 50%)), var(--accent) calc(max(var(--p, 50%), 50%)), var(--track) calc(max(var(--p, 50%), 50%))); }
+.bands input[type=range]::-webkit-slider-thumb { width: 20px; height: 12px; margin-top: 0; margin-left: -7px; }
+.bands::before { content: none; }
+#hallSeats { margin-top: 8px; }
+.seg button:disabled { opacity: .45; cursor: default; }
+@media (max-height: 640px) { .bands { height: 130px; } .eq-row { margin: 8px 0 4px; } }
+
 /* ---------- smaller / taller screens ---------- */
 @media (max-height: 640px) {
   .side { padding: 18px 32px; }
