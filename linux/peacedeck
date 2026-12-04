@@ -22,39 +22,15 @@ case "${1:-status}" in
     exec xdg-open "$URL" ;;
   status)
     if s="$(state)"; then
-      echo "$s" | field "'エンジン: 動いてる / Spotify: ' + ('ログイン済み' if d['chain']['logged_in'] else 'まだ') + ' / 音: ' + ('鳴らせる' if d['chain']['camilladsp'] else '止まってる') + '\nEQ: ' + ('ON ' + d['eq']['preset'] if d['eq']['enabled'] else 'OFF') + ' / ホール: ' + (d['hall']['room'] + '・' + d['hall']['seat'] if d['hall']['enabled'] else 'OFF') + ((' \n最後のエラー: ' + d['chain']['error']) if d['chain']['error'] else '')"
+      echo "$s" | field "'エンジン: ' + ('動いてる' if d['chain']['running'] else '起動中/止まってる') + ' / EQを通す: ' + ('はい' if d['chain']['routed'] else 'いいえ') + ' / 出力: ' + str(d['chain']['output']) + '\nEQ: ' + ('ON ' + d['eq']['preset'] if d['eq']['enabled'] else 'OFF') + ' / ホール: ' + (d['hall']['room'] + '・' + d['hall']['seat'] if d['hall']['enabled'] else 'OFF') + ((' \n最後のエラー: ' + d['chain']['error']) if d['chain']['error'] else '')"
     else
       echo "エンジンが動いてないよ。peacedeck start で動かしてね"; exit 1
     fi ;;
   log) journalctl --user -u peacedeck.service -n "${2:-80}" --no-pager ;;
-  login)
-    # Normal login happens from PeaceDeck Lite. This is the terminal fallback: paste the address you land on.
-    s="$(state)" && url="$(echo "$s" | field "d['chain']['login_url'] or ''")" || url=""
-    if [ -n "$url" ]; then
-      echo "このURLをChromeで開いてSpotifyにログインしてね:"; echo; echo "  $url"; echo
-      echo "ログインのあとページが開けなかったら、アドレスバーのURLをまるごとコピーして:"
-      echo "  peacedeck login-paste"
-    else
-      echo "今はログイン待ちじゃないみたい（もうログイン済みかも）。peacedeck status で確認してね"
-    fi ;;
-  login-paste)
-    # Headless OAuth: librespot asks for the redirect URL on stdin when --oauth-port 0 is used.
-    systemctl --user stop peacedeck.service
-    echo "librespot がURLを出すので、Chromeで開いてログイン → 最後に開けなかったページのURLを貼り付けてね"
-    "$DATA/bin/librespot" --cache "${XDG_CACHE_HOME:-$HOME/.cache}/peacedeck/librespot" --enable-oauth --oauth-port 0 \
-      --backend pipe --device /dev/null --disable-discovery &
-    pid=$!
-    for _ in $(seq 1 600); do
-      [ -f "${XDG_CACHE_HOME:-$HOME/.cache}/peacedeck/librespot/credentials.json" ] && break
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 1
-    done
-    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-    systemctl --user start peacedeck.service
-    echo "OK！ peacedeck status で確認してね" ;;
-  logout)
-    rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/peacedeck/librespot/credentials.json"
-    systemctl --user restart peacedeck.service; echo "Linux側のSpotifyからログアウトしたよ" ;;
+  on|off)
+    v=true; [ "$1" = off ] && v=false
+    curl -fsS -X POST -H 'Content-Type: application/json' -d "{\"on\":$v}" http://127.0.0.1:43830/api/route >/dev/null \
+      && echo "$( [ "$1" = on ] && echo 'EQを通すようにしたよ' || echo 'EQを通さないようにしたよ（元の出力に直接）' )" ;;
   ir) echo "自分のIR（.wav）はここに置いてね → ${XDG_CONFIG_HOME:-$HOME/.config}/peacedeck/ir/"; ;;
   uninstall)
     systemctl --user disable --now peacedeck.service 2>/dev/null
@@ -64,5 +40,5 @@ case "${1:-status}" in
     rm -f "$HOME/.local/share/applications/peacedeck.desktop" "$HOME/.local/share/icons/peacedeck.png"
     echo "消したよ。設定（~/.config/peacedeck）は残してあるよ。いらなければ消してね"
     rm -f "$0" ;;
-  *) echo "使い方: peacedeck [open|status|start|stop|restart|log|login|login-paste|logout|ir|uninstall]" ;;
+  *) echo "使い方: peacedeck [open|status|on|off|start|stop|restart|log|ir|uninstall]" ;;
 esac

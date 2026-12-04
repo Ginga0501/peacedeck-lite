@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PeaceDeck Engine (Linux): the part of PeaceDeck that only Linux can do.
 
-  Spotify (librespot, a Spotify Connect device "PeaceDeck Linux")
-      -> pipe -> CamillaDSP (HALL convolution + 10-band EQ) -> speakers / BTR15
+  every app's sound -> PipeWire virtual sink "PeaceDeck EQ" (HALL convolution + 10-band EQ)
+      -> speakers / BTR15   (like Equalizer APO on the Windows PeaceDeck)
 
 PeaceDeck Lite (the PWA) talks to this over http://localhost:43830 to change the EQ and hall.
 Only the Python standard library is used. State lives in ~/.config/peacedeck/state.json.
@@ -23,7 +23,7 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = '1.0.0'
+VERSION = '2.0.0'
 PORT = int(os.environ.get('PEACEDECK_PORT', '43830'))
 RATE = 44100
 HOME = Path.home()
@@ -34,7 +34,6 @@ BIN = DATA / 'bin'
 IR_DIR = DATA / 'ir'           # generated rooms
 MY_IR_DIR = CONF / 'ir'        # put your own .wav IRs here (e.g. the ones from the PC version)
 STATE_FILE = CONF / 'state.json'
-CAMILLA_YML = DATA / 'camilladsp.yml'
 
 ALLOWED_ORIGINS = {'https://ginga0501.github.io'}
 ALLOWED_ORIGIN_RE = re.compile(r'^http://(localhost|127\.0\.0\.1)(:\d+)?$')
@@ -67,9 +66,8 @@ SEATS = {
 DEFAULT_STATE = {
     'eq': {'enabled': True, 'preset': 'flat', 'gains': [0] * 10},
     'hall': {'enabled': False, 'room': 'hall', 'seat': 'middle'},
-    'device_name': 'PeaceDeck Linux',
-    'bitrate': 320,
-    'playback_device': 'default',
+    'route': True,     # make "PeaceDeck EQ" the default output
+    'output': None,    # node.name of the real output; None = BTR15 if present, else the default
 }
 
 
@@ -213,194 +211,280 @@ def wav_info(p):
 
 
 # ----------------------------------------------------------------------------------------------
-# CamillaDSP config
+# PipeWire: a virtual sink "PeaceDeck EQ" (filter-chain) in front of the real output
+#
+#   apps (Spotify in the browser, YouTube, …) -> [PeaceDeck EQ sink]
+#       copy -> dry ──────────────┐
+#            -> convolver (hall) ─┴ mixer (dry/wet × preamp) -> 10 × bq_peaking -> BTR15 / speakers
+#
+# Gains change live (pw-cli set-param). Turning the hall on/off, the room or the seat rebuilds the
+# graph: the filter runs in its own small `pipewire -c` process, so only it restarts (~0.5 s gap).
 # ----------------------------------------------------------------------------------------------
-def yq(s):
-    return json.dumps(str(s), ensure_ascii=False)  # JSON strings are valid YAML strings
+NODE = 'peacedeck_eq'
+CONF_FILE = DATA / 'filter-chain.conf'
+GRAPH_RATE = 48000
 
 
-def build_config(s, rooms):
+def sq(v):
+    return json.dumps(str(v), ensure_ascii=False)
+
+
+def db2lin(db):
+    return 10 ** (db / 20.0)
+
+
+def run(args, timeout=5):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except Exception as e:  # missing binary, hang…
+        log('run failed', args[0], e)
+        return None
+
+
+def pw_nodes():
+    r = run(['pw-dump'], timeout=8)
+    if not r or r.returncode:
+        return []
+    out = []
+    try:
+        for o in json.loads(r.stdout):
+            if not str(o.get('type', '')).endswith('Node'):
+                continue
+            pr = (o.get('info') or {}).get('props') or {}
+            out.append({'id': o['id'], 'name': pr.get('node.name', ''), 'desc': pr.get('node.description') or pr.get('node.nick') or pr.get('node.name', ''),
+                        'cls': pr.get('media.class', '')})
+    except Exception as e:
+        log('pw-dump parse', e)
+    return out
+
+
+def default_sink_name():
+    r = run(['wpctl', 'inspect', '@DEFAULT_AUDIO_SINK@'])
+    if r and not r.returncode:
+        m = re.search(r'node\.name = "([^"]+)"', r.stdout)
+        if m:
+            return m.group(1)
+    return None
+
+
+def mix_plan(s, rooms):
+    """What the graph looks like (structure) and the live control values."""
     eq, hall = s['eq'], s['hall']
-    gains = eq['gains'] if eq['enabled'] else [0] * 10
+    gains = [float(g) for g in eq['gains']] if eq['enabled'] else [0.0] * 10
     room = next((r for r in rooms if r['id'] == hall.get('room')), None)
     use_hall = bool(hall['enabled'] and room and Path(room['file']).exists())
     seat = SEATS.get(hall.get('seat'), SEATS['middle'])
-    # keep headroom: never let the EQ push past 0 dBFS, and give the reverb tail some room
-    preamp = 0.0 - max([0.0] + list(gains)) - (3.0 if use_hall else 0.0)
-
-    L = []
-    L += ['devices:',
-          f'  samplerate: {RATE}',
-          '  chunksize: 1024',
-          '  queuelimit: 4',
-          '  capture:',
-          '    type: Stdin',
-          '    channels: 2',
-          '    format: S16LE',
-          '  playback:',
-          '    type: Alsa',
-          '    channels: 2',
-          f'    device: {yq(s.get("playback_device") or "default")}',
-          '    format: S16LE',
-          'filters:',
-          '  preamp:',
-          '    type: Gain',
-          '    parameters:',
-          f'      gain: {preamp:.2f}',
-          '      inverted: false']
-    eq_names = []
-    for f, g in zip(EQ_FREQS, gains):
-        if abs(g) < 0.05:
-            continue
-        name = f'eq_{f}'
-        eq_names.append(name)
-        L += [f'  {name}:', '    type: Biquad', '    parameters:', '      type: Peaking',
-              f'      freq: {f}', f'      gain: {g:.2f}', f'      q: {EQ_Q}']
-    if use_hall:
-        stereo = room.get('channels', 2) != 1
-        for ch in (0, 1):
-            L += [f'  hall_{ch}:', '    type: Conv', '    parameters:', '      type: Wav',
-                  f'      filename: {yq(room["file"])}', f'      channel: {ch if stereo else 0}']
-        L += ['  predelay:', '    type: Delay', '    parameters:', f'      delay: {seat["predelay"]}',
-              '      unit: ms', '      subsample: false']
-        wet = seat['wet'] + room['makeup_db']
-        L += ['mixers:',
-              '  split:', '    channels:', '      in: 2', '      out: 4', '    mapping:']
-        for dest, src in ((0, 0), (1, 1), (2, 0), (3, 1)):
-            L += [f'      - dest: {dest}', '        sources:', f'          - channel: {src}',
-                  '            gain: 0', '            inverted: false']
-        L += ['  join:', '    channels:', '      in: 4', '      out: 2', '    mapping:']
-        for dest, (dry_ch, wet_ch) in ((0, (0, 2)), (1, (1, 3))):
-            L += [f'      - dest: {dest}', '        sources:',
-                  f'          - channel: {dry_ch}', f'            gain: {seat["dry"]:.2f}', '            inverted: false',
-                  f'          - channel: {wet_ch}', f'            gain: {wet:.2f}', '            inverted: false']
-    L += ['pipeline:']
-    if use_hall:
-        L += ['  - type: Mixer', '    name: split',
-              '  - type: Filter', '    channels: [2]', '    names: [predelay, hall_0]',
-              '  - type: Filter', '    channels: [3]', '    names: [predelay, hall_1]',
-              '  - type: Mixer', '    name: join']
-    L += ['  - type: Filter', '    channels: [0, 1]', '    names: [' + ', '.join(['preamp'] + eq_names) + ']']
-    return '\n'.join(L) + '\n', {'preamp': round(preamp, 2), 'hall_active': use_hall}
+    preamp = 0.0 - max([0.0] + gains) - (3.0 if use_hall else 0.0)
+    structure = {'hall': use_hall, 'file': room['file'] if use_hall else None,
+                 'channels': room.get('channels', 2) if use_hall else 2,
+                 'predelay': seat['predelay'] if use_hall else 0}
+    controls = {}
+    for ch in 'lr':
+        controls[f'mix_{ch}:Gain 1'] = db2lin(preamp + (seat['dry'] if use_hall else 0.0))
+        if use_hall:
+            controls[f'mix_{ch}:Gain 2'] = db2lin(preamp + seat['wet'] + room['makeup_db'])
+        for f, g in zip(EQ_FREQS, gains):
+            controls[f'eq_{ch}_{f}:Gain'] = g
+    return structure, controls, {'preamp': round(preamp, 2), 'hall_active': use_hall}
 
 
-# ----------------------------------------------------------------------------------------------
-# the audio chain: librespot -> os.pipe -> camilladsp
-# ----------------------------------------------------------------------------------------------
-def find_bin(name):
-    p = BIN / name
-    if p.exists() and os.access(p, os.X_OK):
-        return str(p)
-    return shutil.which(name)
+def build_conf(structure, controls, target):
+    nodes, links = [], []
+    for i, ch in enumerate('lr'):
+        if structure['hall']:
+            nodes.append(f'{{ type = builtin name = copy_{ch} label = copy }}')
+            nodes.append(f'{{ type = builtin name = conv_{ch} label = convolver config = {{ filename = {sq(structure["file"])} '
+                         f'channel = {i if structure["channels"] != 1 else 0} '
+                         f'delay = {int(structure["predelay"] * GRAPH_RATE / 1000)} gain = 1.0 }} }}')
+            links += [f'{{ output = "copy_{ch}:Out" input = "mix_{ch}:In 1" }}',
+                      f'{{ output = "copy_{ch}:Out" input = "conv_{ch}:In" }}',
+                      f'{{ output = "conv_{ch}:Out" input = "mix_{ch}:In 2" }}']
+        mc = f'"Gain 1" = {controls[f"mix_{ch}:Gain 1"]:.6f}'
+        if structure['hall']:
+            mc += f' "Gain 2" = {controls[f"mix_{ch}:Gain 2"]:.6f}'
+        nodes.append(f'{{ type = builtin name = mix_{ch} label = mixer control = {{ {mc} }} }}')
+        prev = f'mix_{ch}:Out'
+        for f in EQ_FREQS:
+            nodes.append(f'{{ type = builtin name = eq_{ch}_{f} label = bq_peaking control = {{ "Freq" = {f}.0 "Q" = {EQ_Q} '
+                         f'"Gain" = {controls[f"eq_{ch}_{f}:Gain"]:.2f} }} }}')
+            links.append(f'{{ output = "{prev}" input = "eq_{ch}_{f}:In" }}')
+            prev = f'eq_{ch}_{f}:Out'
+    first = ('copy_{}:In' if structure['hall'] else 'mix_{}:In 1')
+    ins = ' '.join(sq(first.format(ch)) for ch in 'lr')
+    outs = ' '.join(sq(f'eq_{ch}_16000:Out') for ch in 'lr')
+    nl = '\n            '
+    return f"""# generated by PeaceDeck Engine — edits are overwritten
+context.properties = {{ log.level = 0 }}
+context.spa-libs = {{
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}}
+context.modules = [
+    {{ name = libpipewire-module-rt flags = [ ifexists nofail ] }}
+    {{ name = libpipewire-module-protocol-native }}
+    {{ name = libpipewire-module-client-node }}
+    {{ name = libpipewire-module-adapter }}
+    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "PeaceDeck EQ"
+            media.name       = "PeaceDeck EQ"
+            filter.graph = {{
+                nodes = [
+            {nl.join(nodes)}
+                ]
+                links = [
+            {nl.join(links)}
+                ]
+                inputs  = [ {ins} ]
+                outputs = [ {outs} ]
+            }}
+            audio.channels = 2
+            audio.position = [ FL FR ]
+            capture.props = {{
+                node.name   = "{NODE}"
+                media.class = Audio/Sink
+            }}
+            playback.props = {{
+                node.name    = "{NODE}.out"
+                node.passive = true
+                target.object = {sq(target or '')}
+                node.dont-reconnect = true
+            }}
+        }}
+    }}
+]
+"""
 
 
 class Chain:
+    """Runs the filter in its own pipewire process and keeps it pointed at the real output."""
+
     def __init__(self, engine):
         self.e = engine
-        self.lib = None
-        self.dsp = None
-        self.login_url = None
-        self.logged_in = False
+        self.proc = None
+        self.structure = None
+        self.target = None
+        self.node_id = None
         self.last_error = ''
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.stopping = False
-        self.restarts = 0
+        self.sinks = []
+
+    def hw_sinks(self):
+        return [n for n in pw_nodes() if n['cls'] == 'Audio/Sink' and not n['name'].startswith(NODE)]
+
+    def pick_target(self, sinks):
+        names = [n['name'] for n in sinks]
+        want = self.e.state.get('output')
+        if want in names:
+            return want
+        for n in sinks:
+            if re.search(r'btr15|fiio', n['name'] + n['desc'], re.I):
+                return n['name']
+        d = default_sink_name()
+        if d in names:
+            return d
+        return names[0] if names else None
 
     def status(self):
-        alive = lambda p: bool(p and p.poll() is None)
-        return {'librespot': alive(self.lib), 'camilladsp': alive(self.dsp),
-                'login_url': self.login_url, 'logged_in': self.logged_in, 'error': self.last_error,
-                'have_librespot': bool(find_bin('librespot')), 'have_camilladsp': bool(find_bin('camilladsp'))}
+        alive = bool(self.proc and self.proc.poll() is None)
+        out = next((n['desc'] for n in self.sinks if n['name'] == self.target), self.target)
+        return {'running': alive and self.node_id is not None, 'output': out, 'output_name': self.target,
+                'routed': default_sink_name() == NODE, 'error': self.last_error,
+                'have_pipewire': bool(shutil.which('pipewire') and shutil.which('pw-cli') and shutil.which('wpctl'))}
 
-    def start(self):
-        lib, dsp = find_bin('librespot'), find_bin('camilladsp')
-        if not lib or not dsp:
-            self.last_error = 'librespot か camilladsp が見つからないよ。install.sh をもう一度動かしてね'
-            log(self.last_error)
+    def find_node(self, wait=6.0):
+        t0 = time.time()
+        while time.time() - t0 < wait:
+            for n in pw_nodes():
+                if n['name'] == NODE:
+                    return n['id']
+            time.sleep(0.3)
+        return None
+
+    def start(self, structure, controls):
+        self.sinks = self.hw_sinks()
+        self.target = self.pick_target(self.sinks)
+        if not self.target:
+            self.last_error = '音の出口（スピーカーやBTR15）が見つからないよ'
             return False
-        CACHE.mkdir(parents=True, exist_ok=True)
-        r, w = os.pipe()
-        self.dsp = subprocess.Popen([dsp, '-l', 'warn', str(CAMILLA_YML)], stdin=r,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                    errors='replace')
-        s = self.e.state
-        args = [lib, '--name', s.get('device_name') or 'PeaceDeck Linux',
-                '--backend', 'pipe', '--device', f'/dev/fd/{w}', '--format', 'S16',
-                '--bitrate', str(s.get('bitrate', 320)),
-                '--cache', str(CACHE / 'librespot'), '--disable-audio-cache',
-                '--disable-discovery', '--volume-ctrl', 'linear', '--initial-volume', '70']
-        if not (CACHE / 'librespot' / 'credentials.json').exists():
-            # first run: librespot prints "Browse to: https://accounts.spotify.com/..." and waits for the
-            # redirect on 127.0.0.1:5588 (ChromeOS forwards that port into the Linux container by itself)
-            args.append('--enable-oauth')
-        self.lib = subprocess.Popen(args, pass_fds=(w,), stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                    errors='replace')
-        os.close(r)
-        os.close(w)
-        threading.Thread(target=self._read_lib, args=(self.lib,), daemon=True).start()
-        threading.Thread(target=self._read_dsp, args=(self.dsp,), daemon=True).start()
+        DATA.mkdir(parents=True, exist_ok=True)
+        CONF_FILE.write_text(build_conf(structure, controls, self.target), 'utf-8')
+        self.proc = subprocess.Popen(['pipewire', '-c', str(CONF_FILE)], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True, errors='replace')
+        threading.Thread(target=self._read_err, args=(self.proc,), daemon=True).start()
+        self.structure = structure
+        self.node_id = self.find_node()
+        if self.node_id is None:
+            self.last_error = self.last_error or 'EQの仮想スピーカーが立ち上がらなかった…'
+            return False
+        if self.e.state.get('route', True):
+            run(['wpctl', 'set-default', str(self.node_id)])
         self.last_error = ''
-        log('started librespot pid', self.lib.pid, '+ camilladsp pid', self.dsp.pid)
+        log('filter running: node', self.node_id, '->', self.target, '(hall' if structure['hall'] else '(no hall', ')')
         return True
 
-    def _read_lib(self, p):
-        for line in p.stdout:
-            line = line.rstrip()
-            if not line:
-                continue
-            m = re.search(r'(https://accounts\.spotify\.com/\S+)', line)
-            if m:
-                self.login_url = m.group(1)
-                self.logged_in = False
-                log('Spotify login needed. Open in Chrome:', self.login_url)
-                continue
-            low = line.lower()
-            if 'authenticated as' in low or 'connected to ap' in low or 'country:' in low:
-                if not self.logged_in:
-                    log('librespot:', line)
-                self.logged_in = True
-                self.login_url = None
-            elif 'error' in low or 'warn' in low:
-                log('librespot:', line)
-                if 'error' in low:
-                    self.last_error = line[-200:]
-
-    def _read_dsp(self, p):
+    def _read_err(self, p):
         for line in p.stderr:
             line = line.rstrip()
             if line:
-                log('camilladsp:', line)
-                if 'error' in line.lower():
+                log('pipewire:', line)
+                if re.search(r'error|fail|E\]', line, re.I):
                     self.last_error = line[-200:]
 
-    def reload(self):
-        """CamillaDSP re-reads its config file on SIGHUP: EQ/hall change without a gap."""
-        if self.dsp and self.dsp.poll() is None:
-            self.dsp.send_signal(signal.SIGHUP)
+    def stop(self, restore=True):
+        if self.proc and self.proc.poll() is None:
+            if restore and default_sink_name() == NODE and self.target:
+                tid = next((n['id'] for n in self.hw_sinks() if n['name'] == self.target), None)
+                if tid is not None:
+                    run(['wpctl', 'set-default', str(tid)])
+            self.proc.terminate()
+            try:
+                self.proc.wait(3)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+        self.node_id = None
 
-    def stop(self):
-        for p in (self.lib, self.dsp):
-            if p and p.poll() is None:
-                p.terminate()
-        for p in (self.lib, self.dsp):
-            if p:
-                try:
-                    p.wait(3)
-                except subprocess.TimeoutExpired:
-                    p.kill()
+    def apply(self, structure, controls):
+        """Live when only gains changed; rebuild when the graph's shape changed."""
+        with self.lock:
+            alive = self.proc and self.proc.poll() is None and self.node_id is not None
+            if alive and structure == self.structure:
+                parts = ' '.join(f'{sq(k)} {v:.6f}' for k, v in controls.items())
+                r = run(['pw-cli', 'set-param', str(self.node_id), 'Props', '{ params = [ ' + parts + ' ] }'])
+                if r and r.returncode == 0:
+                    return
+                log('set-param failed, rebuilding', r.stderr if r else '')
+            self.stop(restore=False)
+            self.start(structure, controls)
+
+    def route(self, on):
+        with self.lock:
+            if on and self.node_id is not None:
+                run(['wpctl', 'set-default', str(self.node_id)])
+            elif not on and self.target:
+                tid = next((n['id'] for n in self.hw_sinks() if n['name'] == self.target), None)
+                if tid is not None:
+                    run(['wpctl', 'set-default', str(tid)])
 
     def supervise(self):
         backoff = 2
         while not self.stopping:
+            time.sleep(backoff)
             with self.lock:
-                dead = not (self.lib and self.lib.poll() is None and self.dsp and self.dsp.poll() is None)
-                if dead:
-                    self.stop()
-                    ok = self.start()
-                    self.restarts += 1
-            time.sleep(backoff if dead else 2)
-            backoff = min(30, backoff * 2) if dead else 2
+                structure, controls, _ = self.e.plan()
+                alive = self.proc and self.proc.poll() is None and self.node_id is not None
+                sinks = self.hw_sinks()
+                self.sinks = sinks
+                names = [n['name'] for n in sinks]
+                want = self.pick_target(sinks)
+                if not alive or (self.target not in names) or (want and want != self.target):
+                    self.stop(restore=False)
+                    ok = self.start(structure, controls)
+                    backoff = 3 if ok else min(30, backoff * 2)
+                else:
+                    backoff = 3
 
 
 # ----------------------------------------------------------------------------------------------
@@ -420,25 +504,22 @@ class Engine:
         self.meta = ensure_irs()
         self.rooms = list_rooms(self.meta)
         self.info = {}
-        self.write_config()
         self.chain = Chain(self)
 
-    def write_config(self):
+    def plan(self):
         self.rooms = list_rooms(self.meta)
-        yml, self.info = build_config(self.state, self.rooms)
-        DATA.mkdir(parents=True, exist_ok=True)
-        tmp = CAMILLA_YML.with_suffix('.tmp')
-        tmp.write_text(yml, 'utf-8')
-        tmp.replace(CAMILLA_YML)
+        structure, controls, self.info = mix_plan(self.state, self.rooms)
+        return structure, controls, self.info
 
     def apply(self):
         save_state(self.state)
-        self.write_config()
-        self.chain.reload()
+        structure, controls, _ = self.plan()
+        self.chain.apply(structure, controls)
 
     def snapshot(self):
+        self.plan()
         return {
-            'ok': True, 'version': VERSION, 'device_name': self.state.get('device_name'),
+            'ok': True, 'version': VERSION, 'mode': 'system',
             'eq': {**self.state['eq'], 'freqs': EQ_FREQS},
             'eq_presets': [{'id': k, 'name': v[0], 'gains': v[1]} for k, v in EQ_PRESETS.items()],
             'hall': self.state['hall'],
@@ -458,8 +539,7 @@ class Engine:
         if 'gains' in body:
             g = [clamp(float(x), -12, 12) for x in body['gains']][:10]
             eq['gains'] = g + [0] * (10 - len(g))
-            eq['preset'] = next((k for k, v in EQ_PRESETS.items() if v[1] == [round(x) for x in eq['gains']]
-                                 and all(x == round(x) for x in eq['gains'])), 'custom')
+            eq['preset'] = next((k for k, v in EQ_PRESETS.items() if v[1] == eq['gains']), 'custom')
         if 'band' in body and 'gain' in body:
             i = int(body['band'])
             if 0 <= i < 10:
@@ -476,6 +556,12 @@ class Engine:
         if 'seat' in body and body['seat'] in SEATS:
             h['seat'] = body['seat']
         self.apply()
+
+    def set_route(self, body):
+        on = bool(body.get('on', True))
+        self.state['route'] = on
+        save_state(self.state)
+        self.chain.route(on)
 
 
 class Api(BaseHTTPRequestHandler):
@@ -533,9 +619,11 @@ class Api(BaseHTTPRequestHandler):
                 self.engine.set_eq(body)
             elif path == '/api/hall':
                 self.engine.set_hall(body)
+            elif path == '/api/route':
+                self.engine.set_route(body)
             elif path == '/api/restart':
                 with self.engine.chain.lock:
-                    self.engine.chain.stop()
+                    self.engine.chain.stop(restore=False)
             else:
                 return self._json(404, {'ok': False})
             self._json(200, self.engine.snapshot())
@@ -546,8 +634,8 @@ class Api(BaseHTTPRequestHandler):
 
 def main():
     if '--print-config' in sys.argv:
-        e = load_state()
-        sys.stdout.write(build_config(e, list_rooms(ensure_irs()))[0])
+        st, ctl, _ = mix_plan(load_state(), list_rooms(ensure_irs()))
+        sys.stdout.write(build_conf(st, ctl, 'TARGET'))
         return
     engine = Engine()
     Api.engine = engine
@@ -557,12 +645,17 @@ def main():
 
     def bye(*_):
         engine.chain.stopping = True
-        engine.chain.stop()
+        with engine.chain.lock:
+            engine.chain.stop()
         os._exit(0)
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
     if '--no-audio' not in sys.argv:
-        threading.Thread(target=engine.chain.supervise, daemon=True).start()
+        def boot():
+            with engine.chain.lock:
+                engine.chain.start(*engine.plan()[:2])
+            engine.chain.supervise()
+        threading.Thread(target=boot, daemon=True).start()
     log(f'PeaceDeck Engine {VERSION} on http://{host}:{PORT}')
     srv.serve_forever()
 

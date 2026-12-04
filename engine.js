@@ -1,5 +1,5 @@
-// PeaceDeck Lite <-> PeaceDeck Engine (the Linux side: Spotify Connect + EQ + hall).
-// The engine listens on http://localhost:43830 inside the Chromebook's Linux; ChromeOS forwards that port to Chrome.
+// PeaceDeck Lite <-> PeaceDeck Engine (the Linux side: system-wide EQ + hall through PipeWire).
+// The engine listens on http://localhost:43830.
 'use strict';
 
 const Engine = {
@@ -7,7 +7,7 @@ const Engine = {
   state: null,
   online: false,
   async call(path, body) {
-    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), body ? 6000 : 2500);
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), body ? 12000 : 3000);
     try {
       const r = await fetch(this.base + path, body
         ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal }
@@ -24,4 +24,5 @@ const Engine = {
   async refresh() { try { await this.call('/api/state'); } catch { /* not installed or not running */ } return this.state; },
   eq(body) { return this.call('/api/eq', body); },
   hall(body) { return this.call('/api/hall', body); },
+  route(on) { return this.call('/api/route', { on }); },
 };
