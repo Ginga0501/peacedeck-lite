@@ -345,7 +345,7 @@ const amp = {
     $('presetHp').querySelector('span').textContent = this.presets.hp;
     $('presetIem').classList.toggle('lit', on && v === Math.min(lim, this.presets.iem));
     $('presetHp').classList.toggle('lit', on && v === Math.min(lim, this.presets.hp));
-    document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
+    document.querySelectorAll('.seg button[data-target]').forEach(b => b.classList.toggle('on', b.dataset.target === this.target));
     const note = $('ampNote');
     if (Gaia.lastError && !on) { note.textContent = '接続エラー：' + Gaia.lastError; note.classList.add('warn'); }
     else if (Gaia.autoHint && !on) { note.textContent = Gaia.autoHint; note.classList.add('warn'); }
@@ -383,7 +383,7 @@ for (const [btnId, key, prefKey] of [['presetIem', 'iem', 'volIem'], ['presetHp'
   b.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') lp = setTimeout(() => { b.longPressed = true; register(); }, 600); });
   ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => b.addEventListener(t, () => clearTimeout(lp)));
 }
-document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { amp.target = b.dataset.target; pref.set('volTarget', amp.target); amp.render(); });
+document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = () => { amp.target = b.dataset.target; pref.set('volTarget', amp.target); pref.set('volTargetManual', '1'); amp.render(); homeVol.render(); });
 
 // =====================================================================
 // HOME: volume pair, pinned playlists, sheets
@@ -565,7 +565,16 @@ const eqUi = {
     if (!wasIn && Engine.state && Engine.state.chain.logged_in) { toast('Linux側のSpotifyにログインしたよ！'); setTimeout(() => devices.load(), 2000); }
   },
   device() { const n = Engine.state && Engine.state.device_name; return n ? devices.list.find(d => d.name === n) : null; },
-  chip() { $('eqChip').classList.toggle('on', Engine.online); if (Engine.online) pref.set('engine', '1'); },
+  chip() {
+    $('eqChip').classList.toggle('on', Engine.online);
+    if (!Engine.online) return;
+    pref.set('engine', '1');
+    // The Linux side can see whether the BTR15 is plugged in as a USB DAC: then the volume that matters is its USB volume.
+    const usb = !!Engine.state.btr15_usb;
+    if (pref.get('volTargetManual', '') !== '1' && amp.target !== (usb ? 'usb' : 'bt')) {
+      amp.target = usb ? 'usb' : 'bt'; pref.set('volTarget', amp.target); amp.render(); homeVol.render();
+    }
+  },
   // Only look for the engine on its own once it has been found before: the first look can make Chrome ask
   // about local network access, which should only happen when you open EQ yourself.
   probe() { if (pref.get('engine', '') === '1') Engine.refresh().then(() => this.chip()); },

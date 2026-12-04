@@ -406,6 +406,14 @@ class Chain:
 # ----------------------------------------------------------------------------------------------
 # engine + HTTP API
 # ----------------------------------------------------------------------------------------------
+def btr15_on_usb():
+    """True when a FiiO BTR15 is plugged in as a USB DAC (its ALSA card shows up)."""
+    try:
+        return 'BTR15' in Path('/proc/asound/cards').read_text('utf-8', 'replace')
+    except OSError:
+        return False
+
+
 class Engine:
     def __init__(self):
         self.state = load_state()
@@ -437,6 +445,7 @@ class Engine:
             'rooms': [{'id': r['id'], 'name': r['name'], 'custom': r['custom']} for r in self.rooms],
             'seats': [{'id': k, 'name': v['name']} for k, v in SEATS.items()],
             'dsp': self.info, 'chain': self.chain.status(), 'ir_dir': str(MY_IR_DIR),
+            'btr15_usb': btr15_on_usb(),
         }
 
     def set_eq(self, body):
