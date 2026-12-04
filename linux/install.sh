@@ -202,4 +202,9 @@ echo "   2. はじめてだけ「Linux側でSpotifyにログイン」を押す"
 echo "   3. 再生先を「PeaceDeck Linux」にすると、EQ とホールがかかるよ"
 echo
 echo "   困ったら:  peacedeck status / peacedeck log / peacedeck login"
+if ! command -v google-chrome >/dev/null 2>&1 && ! command -v google-chrome-stable >/dev/null 2>&1 \
+   && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1 \
+   && command -v brave-browser >/dev/null 2>&1; then
+  echo "   Braveで開くよ。BTR15の音量を使うには brave://flags/#brave-web-bluetooth-api を Enabled にしてね"
+fi
 case ":$PATH:" in *":$LOCALBIN:"*) ;; *) echo "   （peacedeck コマンドは、ターミナルを開き直すと使えるよ）";; esac
